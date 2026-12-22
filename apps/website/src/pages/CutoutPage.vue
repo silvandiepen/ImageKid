@@ -16,20 +16,20 @@ const data: ProductPageData = {
   tagline: "Backgrounds, gone.",
   lead:
     "Point it at a folder of product shots, portraits or generated assets. It hands back transparent PNGs, cut on your Mac, with nothing uploaded and nothing billed per image.",
-  chips: ["macOS", "On-device", "No subscription"],
+  chips: ["macOS", "On-device", "One-time purchase"],
   actions: [
-    { label: "Get notified", to: "mailto:hello@hakobs.com?subject=ImageKid%20Cutout", variant: "primary", external: true },
+    { label: "Get it on the Mac App Store", to: "https://apps.apple.com/app/id6807537886", variant: "primary", external: true },
     { label: "See ImageKid", to: "/imagekid", variant: "outline" }
   ],
   featuresEyebrow: "How it works",
   featuresTitle: "Three steps. That is the whole app.",
   features: [
     { title: "Drag in a batch", icon: "ui/box-in", description: "Drop the files in. Each row shows a thumbnail, a status and a progress bar." },
-    { title: "Two levels of good", icon: "ui/chart-bars-squared", description: "Apple Vision is always there and instant. Best Quality downloads a model that copes with hair and other nightmares — still on your Mac." },
+    { title: "Two levels of good", icon: "ui/chart-bars-squared", description: "Apple Vision is always there and instant. Add the optional Best Quality model for hair and other nightmares — still on your Mac." },
     { title: "Real transparency", icon: "ui/rounded-square-grid", description: "PNGs with a proper alpha channel, so the cut-outs drop onto any background without a white halo." },
     { title: "Your originals survive", icon: "ui/folder-check", description: "Results go to a sibling folder with collision-safe names. The files you dropped in are left alone." },
     { title: "One at a time, on purpose", icon: "ui/list-numbered", description: "Serial processing keeps memory and heat sane on a laptop. Cancel whenever; finished files stay finished." },
-    { title: "Downloads models once", icon: "arrows/arrow-download", description: "The big models live in a shared cache, so nothing in the family fetches the same one twice." }
+    { title: "Never goes online", icon: "arrows/arrow-download", description: "Import the Best Quality model from a file or share it from ImageKid. The app itself never connects, and your images never leave your Mac." }
   ],
   sections: [
     {
