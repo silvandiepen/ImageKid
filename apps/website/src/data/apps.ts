@@ -103,10 +103,10 @@ export const apps: AppMeta[] = [
     hero: "/media/hero/cutout.jpg",
     accent: "cutout",
     to: "/cutout",
-    status: "Coming soon",
+    status: "On the Mac App Store",
     platforms: "macOS",
     glyph: "ui/pathfinder-minus-front",
-    statusGlyph: "ui/timer",
+    statusGlyph: "ui/check-l",
     flagship: false
   }
 ];
