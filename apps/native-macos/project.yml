@@ -117,6 +117,14 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.graphics-design
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
+      # The App Store build signs here, not from the command line: a profile passed to
+      # xcodebuild reaches every target, and ImageKidKit's resource bundle refuses one.
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          DEVELOPMENT_TEAM: 38MGF83L2L
+          PROVISIONING_PROFILE_SPECIFIER: ImageKid Upscale Mac App Store
   ImageKidCutout:
     type: application
     platform: macOS
