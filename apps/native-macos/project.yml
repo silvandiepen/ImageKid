@@ -6,7 +6,7 @@ options:
 settings:
   base:
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "4"
+    CURRENT_PROJECT_VERSION: "5"
     SWIFT_VERSION: "5.0"
     # DEVELOPMENT_TEAM is deliberately NOT set here. Automatic signing needs a
     # team to resolve an identity against, and without one a target falls back
