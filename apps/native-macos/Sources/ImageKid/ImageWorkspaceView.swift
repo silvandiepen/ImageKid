@@ -31,6 +31,8 @@ struct ImageWorkspaceView: View {
     @State private var progressBarOffset: CGSize = .zero
     @State private var editingTextID: UUID?
     @FocusState private var inlineTextFocused: Bool
+    /// Smart guides the current move or resize snapped to (source-normalised).
+    @State private var snapGuides: [SnapGuide] = []
 
     var body: some View {
         GeometryReader { proxy in
@@ -80,6 +82,7 @@ struct ImageWorkspaceView: View {
                 gridOverlay(in: imageRect, canvas: bounds)
                 imageSelection(in: imageRect)
                 draftDrawing(in: imageRect)
+                snapGuidesOverlay(in: imageRect)
 
                 if appModel.activeTool == .crop,
                    let displayedCrop = displayedCropRect(session.draftCropRect ?? session.cropRect) {
@@ -228,6 +231,13 @@ struct ImageWorkspaceView: View {
                             return true
                         }
                         return false
+                    },
+                    onArrow: { dx, dy, shift in
+                        // Nudge the selected item by one source pixel, or ten with Shift.
+                        guard appModel.activeTool == .view || appModel.activeTool == .select,
+                              !session.isEditingMask, editingTextID == nil else { return false }
+                        let step: CGFloat = shift ? 10 : 1
+                        return session.nudgeSelection(byPixels: CGSize(width: CGFloat(dx) * step, height: CGFloat(dy) * step))
                     },
                     onKey: { chars in
                         guard session.isEditingMask else { return false }
@@ -1022,6 +1032,7 @@ struct ImageWorkspaceView: View {
                     break
                 }
                 dragMode = nil
+                snapGuides = []
                 draftAnnotation = nil
                 draftFreehandPoints = []
                 lastMaskPoint = nil
@@ -1188,18 +1199,28 @@ struct ImageWorkspaceView: View {
             break
 
         case .moveAnnotation(let id, let start):
-            guard value.translation != .zero else { return }
+            guard value.translation != .zero,
+                  let annotation = session.annotations.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateAnnotation(id: id, .live) { annotation in
-                annotation.frame = session.gridSnapped(movedRect(start, by: delta))
-            }
+            let moved = movedRect(start, by: delta)
+            var probe = annotation
+            probe.frame = moved
+            let frame = landingFrame(forMoving: moved, bounds: visualBounds(of: probe), id: id, imageRect: imageRect)
+            session.updateAnnotation(id: id, .live) { $0.frame = frame }
 
         case .resizeAnnotation(let id, let corner, let start):
-            guard value.translation != .zero else { return }
+            guard value.translation != .zero,
+                  let annotation = session.annotations.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateAnnotation(id: id, .live) { annotation in
-                annotation.frame = session.gridSnapped(resizedRect(start, handle: corner.boxHandle, delta: delta), keepSize: false)
-            }
+            // Shapes resize freely; Shift keeps their proportions.
+            let frame = resizedFrame(
+                start, corner: corner, delta: delta,
+                keepsAspect: NSEvent.modifierFlags.contains(.shift),
+                id: id,
+                snaps: annotation.drawingMode != .freehand,
+                imageRect: imageRect
+            )
+            session.updateAnnotation(id: id, .live) { $0.frame = frame }
 
         case .cornerRadius(let id, let rect):
             // Drag diagonally inward from the top-left corner to grow the radius
@@ -1211,18 +1232,29 @@ struct ImageWorkspaceView: View {
             session.updateAnnotation(id: id, .live) { $0.cornerRadius = radius; $0.cornerRadii = nil }
 
         case .moveLayer(let id, let start):
-            guard value.translation != .zero else { return }
+            guard value.translation != .zero,
+                  let layer = session.imageLayers.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateImageLayer(id: id, .live) { layer in
-                layer.frame = session.gridSnapped(movedRect(start, by: delta))
-            }
+            let moved = movedRect(start, by: delta)
+            var probe = layer
+            probe.frame = moved
+            let frame = landingFrame(forMoving: moved, bounds: visualBounds(of: probe), id: id, imageRect: imageRect)
+            session.updateImageLayer(id: id, .live) { $0.frame = frame }
 
         case .resizeLayer(let id, let corner, let start):
-            guard value.translation != .zero else { return }
+            guard value.translation != .zero,
+                  let layer = session.imageLayers.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateImageLayer(id: id, .live) { layer in
-                layer.frame = resizedRect(start, handle: corner.boxHandle, delta: delta)
-            }
+            // Photos keep their proportions; Shift frees them. A rotated layer's
+            // frame edges aren't what's on screen, so it doesn't snap.
+            let frame = resizedFrame(
+                start, corner: corner, delta: delta,
+                keepsAspect: !NSEvent.modifierFlags.contains(.shift),
+                id: id,
+                snaps: layer.rotation.truncatingRemainder(dividingBy: 360) == 0,
+                imageRect: imageRect
+            )
+            session.updateImageLayer(id: id, .live) { $0.frame = frame }
 
         case .rotateLayer(let id, let center, let startAngle, let startRotation):
             let angle = atan2(value.location.y - center.y, value.location.x - center.x)
@@ -1699,6 +1731,171 @@ struct ImageWorkspaceView: View {
         return .moveAnnotation(id: annotation.id, start: annotation.frame)
     }
 
+    // MARK: - Smart guides
+
+    /// Pull distance for smart guides, in screen points at any zoom.
+    private static let snapPull: CGFloat = 8
+
+    /// Snapping for a drag of `movingID`: the visible canvas and every other
+    /// visible item, reaching `snapPull` points on screen.
+    private func smartGuides(excluding movingID: UUID, imageRect: CGRect) -> SmartGuides {
+        var targets = [session.cropRect]
+        for layer in session.imageLayers where layer.id != movingID && session.isLayerEffectivelyVisible(layer) {
+            targets.append(visualBounds(of: layer))
+        }
+        for annotation in session.annotations where annotation.id != movingID && annotation.isVisible {
+            targets.append(visualBounds(of: annotation))
+        }
+        let crop = session.cropRect
+        return SmartGuides(
+            targets: targets,
+            threshold: CGSize(
+                width: Self.snapPull / max(imageRect.width, 1) * crop.width,
+                height: Self.snapPull / max(imageRect.height, 1) * crop.height
+            )
+        )
+    }
+
+    /// What an item covers on the canvas, in source-normalised space: a rotated
+    /// layer's upright bounding box, a freehand stroke's own bounds (its frame
+    /// spans the whole canvas), otherwise the frame.
+    private func visualBounds(of layer: ImageLayer) -> CGRect {
+        guard layer.rotation.truncatingRemainder(dividingBy: 360) != 0 else { return layer.frame }
+        // Rotate in pixels: normalised x and y have different units.
+        let px = session.pixelSize
+        let width = layer.frame.width * px.width, height = layer.frame.height * px.height
+        let radians = CGFloat(layer.rotation) * .pi / 180
+        let boundsWidth = abs(width * cos(radians)) + abs(height * sin(radians))
+        let boundsHeight = abs(width * sin(radians)) + abs(height * cos(radians))
+        let w = boundsWidth / max(px.width, 1), h = boundsHeight / max(px.height, 1)
+        return CGRect(x: layer.frame.midX - w / 2, y: layer.frame.midY - h / 2, width: w, height: h)
+    }
+
+    private func visualBounds(of annotation: Annotation) -> CGRect {
+        guard case .freehand(let points) = annotation.kind, !points.isEmpty else { return annotation.frame }
+        let xs = points.map { annotation.frame.minX + $0.x * annotation.frame.width }
+        let ys = points.map { annotation.frame.minY + $0.y * annotation.frame.height }
+        let minX = xs.min() ?? 0, minY = ys.min() ?? 0
+        return CGRect(x: minX, y: minY, width: (xs.max() ?? minX) - minX, height: (ys.max() ?? minY) - minY)
+    }
+
+    /// Where a moved item lands: on the grid when grid snapping is on, otherwise
+    /// on smart guides (hold Control to place it freely). `bounds` is what the
+    /// item covers at `frame`; the snap offset from it is applied to `frame`.
+    private func landingFrame(forMoving frame: CGRect, bounds: CGRect, id: UUID, imageRect: CGRect) -> CGRect {
+        if session.snapToGrid {
+            snapGuides = []
+            return session.gridSnapped(frame)
+        }
+        guard !NSEvent.modifierFlags.contains(.control) else {
+            snapGuides = []
+            return frame
+        }
+        let snap = smartGuides(excluding: id, imageRect: imageRect).snapMove(bounds)
+        snapGuides = snap.guides
+        return movedRect(frame, by: snap.offset)
+    }
+
+    /// A corner resize from `start`: proportional (uniform scale about the opposite
+    /// corner) or free, snapped to the grid or to smart guides.
+    private func resizedFrame(
+        _ start: CGRect,
+        corner: AnnotationCorner,
+        delta: CGSize,
+        keepsAspect: Bool,
+        id: UUID,
+        snaps: Bool,
+        imageRect: CGRect
+    ) -> CGRect {
+        let usesGrid = session.snapToGrid
+        let usesGuides = snaps && !usesGrid && !NSEvent.modifierFlags.contains(.control)
+        let (sx, sy) = corner.direction
+        let anchor = CGPoint(x: sx > 0 ? start.minX : start.maxX, y: sy > 0 ? start.minY : start.maxY)
+
+        if keepsAspect, start.width > 0, start.height > 0 {
+            let dragged = CGPoint(
+                x: (sx > 0 ? start.maxX : start.minX) + delta.width,
+                y: (sy > 0 ? start.maxY : start.minY) + delta.height
+            )
+            var factor = max((dragged.x - anchor.x) * sx / start.width, (dragged.y - anchor.y) * sy / start.height)
+            snapGuides = []
+            if usesGuides {
+                let snap = smartGuides(excluding: id, imageRect: imageRect)
+                    .snapScale(start: start, anchor: anchor, sx: sx, sy: sy, proposed: factor)
+                factor = snap.factor
+                snapGuides = snap.guides
+            }
+            // Keep it on the canvas and at least a sliver wide.
+            let roomX = (sx > 0 ? 1 - anchor.x : anchor.x) / start.width
+            let roomY = (sy > 0 ? 1 - anchor.y : anchor.y) / start.height
+            factor = max(min(factor, roomX, roomY), 0.002 / min(start.width, start.height))
+            let width = start.width * factor, height = start.height * factor
+            return CGRect(
+                x: sx > 0 ? anchor.x : anchor.x - width,
+                y: sy > 0 ? anchor.y : anchor.y - height,
+                width: width,
+                height: height
+            )
+        }
+
+        let frame = resizedRect(start, handle: corner.boxHandle, delta: delta)
+        if usesGrid {
+            snapGuides = []
+            return session.gridSnapped(frame, keepSize: false)
+        }
+        guard usesGuides else {
+            snapGuides = []
+            return frame
+        }
+        // Snap the dragged edges — whichever side isn't the anchor, even after the
+        // drag crosses over it.
+        let dragsMaxX = abs(frame.minX - anchor.x) < abs(frame.maxX - anchor.x)
+        let dragsMaxY = abs(frame.minY - anchor.y) < abs(frame.maxY - anchor.y)
+        let snap = smartGuides(excluding: id, imageRect: imageRect).snapEdges(
+            x: dragsMaxX ? frame.maxX : frame.minX,
+            y: dragsMaxY ? frame.maxY : frame.minY,
+            frame: frame
+        )
+        snapGuides = snap.guides
+        let edgeX = snap.x ?? (dragsMaxX ? frame.maxX : frame.minX)
+        let edgeY = snap.y ?? (dragsMaxY ? frame.maxY : frame.minY)
+        let fixedX = dragsMaxX ? frame.minX : frame.maxX
+        let fixedY = dragsMaxY ? frame.minY : frame.maxY
+        return GeometryMapper.clampedNormalizedRect(
+            CGRect(x: min(fixedX, edgeX), y: min(fixedY, edgeY), width: abs(edgeX - fixedX), height: abs(edgeY - fixedY)),
+            minimumSize: 0.002
+        )
+    }
+
+    /// The lines the current drag snapped to, drawn across the canvas.
+    @ViewBuilder
+    private func snapGuidesOverlay(in imageRect: CGRect) -> some View {
+        if !snapGuides.isEmpty {
+            let crop = session.cropRect
+            Canvas { context, _ in
+                var path = Path()
+                for guide in snapGuides {
+                    switch guide.axis {
+                    case .vertical:
+                        let x = imageRect.minX + (guide.position - crop.minX) / crop.width * imageRect.width
+                        let top = imageRect.minY + (guide.span.lowerBound - crop.minY) / crop.height * imageRect.height
+                        let bottom = imageRect.minY + (guide.span.upperBound - crop.minY) / crop.height * imageRect.height
+                        path.move(to: CGPoint(x: x, y: top))
+                        path.addLine(to: CGPoint(x: x, y: bottom))
+                    case .horizontal:
+                        let y = imageRect.minY + (guide.position - crop.minY) / crop.height * imageRect.height
+                        let left = imageRect.minX + (guide.span.lowerBound - crop.minX) / crop.width * imageRect.width
+                        let right = imageRect.minX + (guide.span.upperBound - crop.minX) / crop.width * imageRect.width
+                        path.move(to: CGPoint(x: left, y: y))
+                        path.addLine(to: CGPoint(x: right, y: y))
+                    }
+                }
+                context.stroke(path, with: .color(Color(nsColor: .systemPink)), lineWidth: 1)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
     private func displayedAnnotationFrame(_ sourceFrame: CGRect) -> CGRect? {
         WorkingImageGeometry.displayRect(
             fromSourceNormalized: sourceFrame,
@@ -2158,6 +2355,16 @@ struct ImageWorkspaceView: View {
             case .topRight: .topRight
             case .bottomLeft: .bottomLeft
             case .bottomRight: .bottomRight
+            }
+        }
+
+        /// Which way this corner lies from the opposite one (x right, y down: ±1).
+        var direction: (CGFloat, CGFloat) {
+            switch self {
+            case .topLeft: (-1, -1)
+            case .topRight: (1, -1)
+            case .bottomLeft: (-1, 1)
+            case .bottomRight: (1, 1)
             }
         }
     }

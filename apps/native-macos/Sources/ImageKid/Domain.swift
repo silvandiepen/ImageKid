@@ -1158,6 +1158,29 @@ final class ImageSession: ObservableObject {
         record("Fit layer to canvas", systemImage: "arrow.up.left.and.arrow.down.right")
     }
 
+    /// Arrow-key nudge of the selected layer or annotation by whole source pixels.
+    /// A run of presses is one history step. Returns false when nothing is selected.
+    @discardableResult
+    func nudgeSelection(byPixels offset: CGSize) -> Bool {
+        let dx = offset.width / max(pixelSize.width, 1)
+        let dy = offset.height / max(pixelSize.height, 1)
+        // Keep the size exactly: the default 1 % minimum would grow a small item.
+        func nudged(_ frame: CGRect) -> CGRect {
+            GeometryMapper.clampedNormalizedRect(frame.offsetBy(dx: dx, dy: dy), minimumSize: 0)
+        }
+        if let id = selectedLayerID, let index = imageLayers.firstIndex(where: { $0.id == id }) {
+            imageLayers[index].frame = nudged(imageLayers[index].frame)
+            record("Nudge layer", systemImage: "arrow.up.and.down.and.arrow.left.and.right", coalescingKey: "nudge:\(id)")
+            return true
+        }
+        if let id = selectedAnnotationID, let index = annotations.firstIndex(where: { $0.id == id }) {
+            annotations[index].frame = nudged(annotations[index].frame)
+            record("Nudge", systemImage: "arrow.up.and.down.and.arrow.left.and.right", coalescingKey: "nudge:\(id)")
+            return true
+        }
+        return false
+    }
+
     func applyDraftCrop() {
         guard let draftCropRect, draftCropRect.width > 0.01, draftCropRect.height > 0.01 else { return }
         let newCrop = GeometryMapper.clampedNormalizedRect(draftCropRect)
