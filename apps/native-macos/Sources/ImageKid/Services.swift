@@ -564,6 +564,7 @@ enum ImageRenderer {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.setAlpha(CGFloat(layer.opacity))
+        ctx.setBlendMode(layer.blendMode.cg)
         if layer.rotation != 0 || layer.flipH || layer.flipV {
             ctx.translateBy(x: rect.midX, y: rect.midY)
             ctx.rotate(by: CGFloat(-layer.rotation) * .pi / 180)   // y-up is CCW-positive; match the canvas's CW.

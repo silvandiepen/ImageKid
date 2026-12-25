@@ -149,6 +149,8 @@ public struct IKLayer: Codable {
     public var image: String
     public var frame: IKRect
     public var opacity: Double
+    /// `ShapeBlendMode` raw value; absent in files written before blend modes.
+    public var blendMode: String?
     public var isVisible: Bool
     public var rotation: Double
     public var flipH: Bool
@@ -164,6 +166,7 @@ public struct IKLayer: Codable {
         self.image = image
         frame = IKRect(layer.frame)
         opacity = layer.opacity
+        blendMode = layer.blendMode.rawValue
         isVisible = layer.isVisible
         rotation = layer.rotation
         flipH = layer.flipH
@@ -177,7 +180,9 @@ public struct IKLayer: Codable {
         guard let image = IKImageCoder.decode(image) else { return nil }
         return ImageLayer(
             id: id, name: name, image: image, frame: frame.cg,
-            opacity: opacity, isVisible: isVisible, rotation: rotation,
+            opacity: opacity,
+            blendMode: blendMode.flatMap(ShapeBlendMode.init(rawValue:)) ?? .normal,
+            isVisible: isVisible, rotation: rotation,
             flipH: flipH, flipV: flipV,
             mask: IKImageCoder.decode(mask), isMaskEnabled: isMaskEnabled,
             z: z ?? 0

@@ -2,7 +2,7 @@ import SwiftUI
 import ImageKidCore
 import ImageKidKit
 
-/// Fast transforms for the selected image layer: rotate, flip, scale, reset.
+/// Fast transforms for the selected image layer: rotate, flip, scale, blend, reset.
 struct TransformControls: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var session: ImageSession
@@ -57,6 +57,25 @@ struct TransformControls: View {
                     .buttonStyle(.bordered)
                 }
 
+                field("Blend mode") {
+                    Picker("Blend mode", selection: blendModeBinding) {
+                        ForEach(ShapeBlendMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                field("Opacity") {
+                    HStack(spacing: 10) {
+                        MinimalSlider(value: opacityBinding, in: 0...1, step: 0.01)
+                        Text("\(Int((opacityBinding.wrappedValue * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 38, alignment: .trailing)
+                            .foregroundStyle(Color.panelInk(colorScheme, 0.72))
+                    }
+                }
+
                 Rectangle().fill(Color.panelFill(colorScheme, 0.09)).frame(height: 1)
 
                 HStack {
@@ -69,6 +88,20 @@ struct TransformControls: View {
             }
             .darkPanelControl()
         }
+    }
+
+    private var blendModeBinding: Binding<ShapeBlendMode> {
+        Binding(
+            get: { layer?.blendMode ?? .normal },
+            set: { mode in session.updateImageLayer(id: layerID, .step("Blend mode")) { $0.blendMode = mode } }
+        )
+    }
+
+    private var opacityBinding: Binding<Double> {
+        Binding(
+            get: { layer?.opacity ?? 1 },
+            set: { value in session.updateImageLayer(id: layerID, .step("Layer opacity")) { $0.opacity = value } }
+        )
     }
 
     private var rotationBinding: Binding<Double> {

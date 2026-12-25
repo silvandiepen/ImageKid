@@ -55,26 +55,33 @@ struct ImageWorkspaceView: View {
 
                 canvasBorder(in: imageRect)
 
-                if !session.baseUnlocked {
-                    Image(nsImage: workingImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: imageRect.width, height: imageRect.height)
-                        .clipShape(
-                            RoundedRectangle(
-                                cornerRadius: imageCornerRadius(for: imageRect),
-                                style: .continuous
+                // The document's own pixels, composited as one group so blend modes
+                // mix with the layers beneath them — as in the export — and never with
+                // the canvas backdrop around them.
+                ZStack {
+                    if !session.baseUnlocked {
+                        Image(nsImage: workingImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: imageRect.width, height: imageRect.height)
+                            .clipShape(
+                                RoundedRectangle(
+                                    cornerRadius: imageCornerRadius(for: imageRect),
+                                    style: .continuous
+                                )
                             )
-                        )
-                        .scaleEffect(
-                            x: rotatePreviewActive && session.rotationFlipHorizontal ? -1 : 1,
-                            y: rotatePreviewActive && session.rotationFlipVertical ? -1 : 1
-                        )
-                        .rotationEffect(rotatePreviewActive ? .degrees(session.rotationDraft) : .zero)
-                        .position(x: imageRect.midX, y: imageRect.midY)
-                }
+                            .scaleEffect(
+                                x: rotatePreviewActive && session.rotationFlipHorizontal ? -1 : 1,
+                                y: rotatePreviewActive && session.rotationFlipVertical ? -1 : 1
+                            )
+                            .rotationEffect(rotatePreviewActive ? .degrees(session.rotationDraft) : .zero)
+                            .position(x: imageRect.midX, y: imageRect.midY)
+                    }
 
-                stackedContent(in: imageRect)
+                    stackedContent(in: imageRect)
+                }
+                .frame(width: bounds.width, height: bounds.height)
+                .documentCompositing(blendsInSRGB: documentBlendsInSRGB)
                 if !session.imageLayers.isEmpty || session.baseUnlocked {
                     outOfCanvasDim(in: imageRect, canvas: bounds)
                 }
@@ -261,6 +268,13 @@ struct ImageWorkspaceView: View {
                 .frame(width: 0, height: 0)
             )
         }
+    }
+
+    /// Whether exports composite this document in an sRGB-sized space (sRGB or an
+    /// untagged image) rather than a wide gamut such as Display P3.
+    private var documentBlendsInSRGB: Bool {
+        let source = session.workingSourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        return !PlatformRender.renderColorSpace(for: source).isWideGamutRGB
     }
 
     @ViewBuilder
@@ -599,6 +613,7 @@ struct ImageWorkspaceView: View {
                 .scaleEffect(x: layer.flipH ? -1 : 1, y: layer.flipV ? -1 : 1)
                 .rotationEffect(.degrees(layer.rotation))
                 .position(x: rect.midX, y: rect.midY)
+                .blendMode(layer.blendMode.swiftUI)
                 .allowsHitTesting(false)
 
             if session.selectedLayerID == layer.id {
@@ -2585,6 +2600,25 @@ private struct DockablePanelsLayer: View {
             if fits && !PanelPlacement.overlaps(frame, any: others) { continue }
             let slot = PanelPlacement.openingSlot(panelSize: size, dock: dock, openFrames: others)
             panelDock.setPosition(id, to: CGSize(width: slot.x, height: slot.y), in: dock)
+        }
+    }
+}
+
+private extension View {
+    /// Composite the document's base and layers as one group, so layer blend modes
+    /// and opacity mix with the layers beneath them and never with the canvas
+    /// backdrop — and in the same colour space the export uses.
+    @ViewBuilder
+    func documentCompositing(blendsInSRGB: Bool) -> some View {
+        if blendsInSRGB {
+            // Flattened offscreen in sRGB, where blending uses the export's maths.
+            // (A plain compositing group blends in the display's space: Display P3
+            // on most Macs, which turns an sRGB green × blue Multiply navy, not black.)
+            drawingGroup(colorMode: .nonLinear)
+        } else {
+            // A wide-gamut document keeps its gamut on screen; it then blends in the
+            // display's space, which is the export's (P3) on a P3 display.
+            compositingGroup()
         }
     }
 }

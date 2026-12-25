@@ -847,7 +847,7 @@ final class ImageSession: ObservableObject {
                 y: min(max(src.frame.minY + offset, 0), max(0, 1 - src.frame.height)),
                 width: src.frame.width, height: src.frame.height
             ),
-            opacity: src.opacity, isVisible: src.isVisible,
+            opacity: src.opacity, blendMode: src.blendMode, isVisible: src.isVisible,
             rotation: src.rotation, flipH: src.flipH, flipV: src.flipV,
             mask: src.mask, isMaskEnabled: src.isMaskEnabled, z: nextStackZ
         )

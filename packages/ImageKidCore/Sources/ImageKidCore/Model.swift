@@ -252,6 +252,8 @@ public struct ImageLayer: Identifiable, Equatable {
     public var image: PlatformImage
     public var frame: CGRect
     public var opacity: Double
+    /// How the layer combines with what's beneath it.
+    public var blendMode: ShapeBlendMode
     public var isVisible: Bool
     /// Rotation in degrees, clockwise, about the layer's centre.
     public var rotation: Double
@@ -270,6 +272,7 @@ public struct ImageLayer: Identifiable, Equatable {
         image: PlatformImage,
         frame: CGRect,
         opacity: Double = 1,
+        blendMode: ShapeBlendMode = .normal,
         isVisible: Bool = true,
         rotation: Double = 0,
         flipH: Bool = false,
@@ -283,6 +286,7 @@ public struct ImageLayer: Identifiable, Equatable {
         self.image = image
         self.frame = frame
         self.opacity = opacity
+        self.blendMode = blendMode
         self.isVisible = isVisible
         self.rotation = rotation
         self.flipH = flipH

@@ -98,6 +98,7 @@ public enum DocumentRenderer {
 
         ctx.saveGState()
         ctx.setAlpha(CGFloat(layer.opacity))
+        ctx.setBlendMode(layer.blendMode.cg)
         if layer.rotation != 0 || layer.flipH || layer.flipV {
             ctx.translateBy(x: rect.midX, y: rect.midY)
             if layer.rotation != 0 {
