@@ -1,9 +1,10 @@
 import Foundation
+import ImageKidInference
 
 /// The optional Core ML models ImageKid downloads on demand (never shipped in the
-/// binary), cached in the shared ImageKid App Group when available. Mirrors the
-/// iOS app so both platforms use the same models and the same R2 layout
-/// (`v1/<Name>/…`).
+/// binary), cached in the shared ImageKid App Group when available. The files,
+/// their pinned checksums and the download itself are `HostedModel` and
+/// `HostedModelInstaller`, shared with the iOS app.
 enum CoreMLModel: String, CaseIterable, Identifiable {
     case birefnet = "BiRefNet"
     case u2net = "U2Net"
@@ -30,15 +31,14 @@ enum CoreMLModel: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Public R2 custom domain. Models live under `v1/<Name>/…`.
-    static let baseURL = URL(string: "https://models-data.hakobs.com/v1")!
-
-    /// Each single-model `.mlpackage` is these three files (remote → local path).
-    static let files: [(remote: String, local: String)] = [
-        ("Manifest.json", "Manifest.json"),
-        ("model.mlmodel", "Data/com.apple.CoreML/model.mlmodel"),
-        ("weight.bin", "Data/com.apple.CoreML/weights/weight.bin")
-    ]
+    var hosted: HostedModel {
+        switch self {
+        case .birefnet: .birefnet
+        case .u2net: .u2net
+        case .realESRGAN: .realESRGAN
+        case .auraSR: .auraSR
+        }
+    }
 
     static var modelsDirectory: URL {
         let fileManager = FileManager.default
@@ -55,12 +55,10 @@ enum CoreMLModel: String, CaseIterable, Identifiable {
         Self.modelsDirectory.appendingPathComponent("\(rawValue).mlpackage", isDirectory: true)
     }
 
-    /// A model is usable once all of its files are on disk. Pure filesystem check,
-    /// safe to call from any thread (the background-removal/upscale services do).
+    /// A model is usable once all of its files are on disk (they are checked before
+    /// they land). Pure filesystem check, safe to call from any thread.
     var isDownloaded: Bool {
-        Self.files.allSatisfy {
-            FileManager.default.fileExists(atPath: localPackageURL.appendingPathComponent($0.local).path)
-        }
+        hosted.isInstalled(at: localPackageURL)
     }
 }
 
@@ -93,30 +91,19 @@ final class ModelDownloader: ObservableObject {
 
         Task {
             do {
-                let package = model.localPackageURL
-                for (index, file) in CoreMLModel.files.enumerated() {
-                    let remote = CoreMLModel.baseURL
-                        .appendingPathComponent(model.rawValue)
-                        .appendingPathComponent(file.remote)
-                    let destination = package.appendingPathComponent(file.local)
-                    try FileManager.default.createDirectory(
-                        at: destination.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    let (temporary, response) = try await URLSession.shared.download(from: remote)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                        throw URLError(.badServerResponse)
+                // Verified into a staging folder and swapped in whole: a failed or
+                // tampered download installs nothing and keeps any previous copy.
+                try await HostedModelInstaller.install(
+                    model.hosted,
+                    at: model.localPackageURL,
+                    progress: { fraction in
+                        Task { @MainActor in
+                            if case .downloading = self.states[model] { self.states[model] = .downloading(fraction) }
+                        }
                     }
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        try FileManager.default.removeItem(at: destination)
-                    }
-                    try FileManager.default.moveItem(at: temporary, to: destination)
-                    states[model] = .downloading(Double(index + 1) / Double(CoreMLModel.files.count))
-                }
+                )
                 states[model] = .ready
             } catch {
-                // Drop a partial download so `isDownloaded` stays honest.
-                try? FileManager.default.removeItem(at: model.localPackageURL)
                 states[model] = .failed(error.localizedDescription)
             }
         }
@@ -124,10 +111,7 @@ final class ModelDownloader: ObservableObject {
 
     func remove(_ model: CoreMLModel) {
         try? FileManager.default.removeItem(at: model.localPackageURL)
-        let compiled = model.localPackageURL
-            .deletingPathExtension()
-            .appendingPathExtension("mlmodelc")
-        try? FileManager.default.removeItem(at: compiled)
+        try? FileManager.default.removeItem(at: HostedModel.compiledModelURL(forPackage: model.localPackageURL))
         states[model] = .notDownloaded
     }
 }

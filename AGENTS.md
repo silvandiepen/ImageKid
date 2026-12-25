@@ -18,7 +18,7 @@ Never present planned work as implemented. Video currently supports basic local 
 - `apps/native-macos` owns Swift, SwiftUI/AppKit behavior, media processing, and native tests.
 - `apps/website` owns the Vue product site and public web documentation. It must not become a second implementation of the app.
 - `packages` is reserved for reusable code. Apps may depend on packages; apps never import from one another.
-- Native work remains local-first: no accounts, telemetry, analytics, ads, uploads, cloud fallback, paid APIs, or runtime downloads.
+- Native work remains local-first: no accounts, telemetry, analytics, ads, or cloud fallback. The only network use is user-started and recorded: optional Core ML model downloads, verified against the SHA-256s pinned in `ImageKidInference`'s `HostedModel` (D-013), and Magic, which sends the chosen image to OpenAI with the user's own key (D-006). Add no other connection without a decision entry.
 - Keep image geometry in normalised media coordinates. Never export a screenshot of the viewport or overwrite source media implicitly.
 
 ## Vue website

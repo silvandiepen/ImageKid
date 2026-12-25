@@ -2,7 +2,7 @@
 
 ImageKid is a native macOS utility for opening, viewing, inspecting, resizing, cropping, annotating, and exporting local images. It also provides basic local video playback. The repository includes the static product website at [imagekid.hakobs.com](https://imagekid.hakobs.com).
 
-The app is offline by design: no account, cloud processing, analytics, ads, paid API, remote activation, or runtime download.
+The app works offline by design: no account, analytics, ads, remote activation, or implicit cloud processing. Two optional features use the network, and only when you start them: downloading the Best Quality Core ML models (checked against pinned SHA-256 checksums before they install) and Magic, which sends an image to OpenAI with your own API key.
 
 ## Monorepo
 
