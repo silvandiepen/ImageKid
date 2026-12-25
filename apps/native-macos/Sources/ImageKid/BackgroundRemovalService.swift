@@ -1,10 +1,6 @@
 import AppKit
-import CoreImage
 import CoreML
-import ImageIO
 import ImageKidInference
-import UniformTypeIdentifiers
-import Vision
 
 enum BackgroundRemovalService {
     /// Best Quality is the downloadable Core ML BiRefNet model (no Python runtime).
@@ -27,38 +23,20 @@ enum BackgroundRemovalService {
     static func removeBackground(from source: CGImage, engine: BackgroundRemovalEngine) async throws -> CGImage {
         switch engine {
         case .builtIn:
-            return try removeWithVision(from: source)
+            return try await removeWithVision(from: source)
         case .bestQuality:
             return try await removeWithCoreML(from: source)
         }
     }
 
-    private static func removeWithVision(from source: CGImage) throws -> CGImage {
-        let request = VNGenerateForegroundInstanceMaskRequest()
-        let handler = VNImageRequestHandler(cgImage: source, options: [:])
-        try handler.perform([request])
-
-        guard let observation = request.results?.first else {
+    /// The shared Vision remover, which refines Vision's 512 px mask onto the
+    /// photo's own edges — the same built-in engine Cutout and the CLI use.
+    private static func removeWithVision(from source: CGImage) async throws -> CGImage {
+        do {
+            return try await VisionBackgroundRemover().removeBackground(from: source, progress: nil)
+        } catch InferenceError.noForegroundFound {
             throw BackgroundRemovalError.noForegroundFound
         }
-
-        let outputBuffer = try observation.generateMaskedImage(
-            ofInstances: observation.allInstances,
-            from: handler,
-            croppedToInstancesExtent: false
-        )
-        let output = CIImage(cvPixelBuffer: outputBuffer)
-
-        guard
-            let result = CIContext(options: [
-                .workingColorSpace: NSNull(),
-                .outputColorSpace: NSNull()
-            ]).createCGImage(output, from: output.extent)
-        else {
-            throw BackgroundRemovalError.renderFailed
-        }
-
-        return result
     }
 
     /// BiRefNet must run in fp32 on the CPU (fp16 on the ANE/GPU overflows on its
@@ -80,7 +58,6 @@ enum BackgroundRemovalService {
 
 enum BackgroundRemovalError: LocalizedError {
     case noForegroundFound
-    case renderFailed
     case bestQualityModelMissing
     case bestQualityRuntimeMissing
     case bestQualityFailed(String)
@@ -89,8 +66,6 @@ enum BackgroundRemovalError: LocalizedError {
         switch self {
         case .noForegroundFound:
             "ImageKid could not find a clear foreground subject in this image."
-        case .renderFailed:
-            "ImageKid could not render the background-removed image."
         case .bestQualityModelMissing:
             "Turn on the Best Quality add-on in Settings before using this option."
         case .bestQualityRuntimeMissing:
