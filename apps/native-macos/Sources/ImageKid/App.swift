@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ImageKidCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -89,9 +90,25 @@ final class AppModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
     private var didApplyScreenshotScenario = false
+    /// Re-publishes each open document's undo position and saved state. Edits
+    /// publish on the document, not here, so without this the Edit menu's Undo and
+    /// Redo (which observe the app model) and the Files panel's "Unsaved changes"
+    /// kept showing the state from before the edit — and ⌘Z did nothing.
+    private var documentStateObservation: AnyCancellable?
 
     init() {
         isWorkspaceSidebarCollapsed = UserDefaults.standard.bool(forKey: "workspaceSidebarCollapsed")
+        documentStateObservation = $items
+            .map { items in
+                Publishers.MergeMany(items.compactMap { item -> AnyPublisher<Void, Never>? in
+                    guard case .image(let session) = item.media else { return nil }
+                    return session.$historyIndex.dropFirst().removeDuplicates().map { _ in () }
+                        .merge(with: session.$isDirty.dropFirst().removeDuplicates().map { _ in () })
+                        .eraseToAnyPublisher()
+                })
+            }
+            .switchToLatest()
+            .sink { [weak self] in self?.objectWillChange.send() }
     }
 
     var media: MediaItem? {
@@ -208,8 +225,8 @@ final class AppModel: ObservableObject {
                 ImageLayer(name: background.label, image: colorImage, frame: CGRect(x: 0, y: 0, width: 1, height: 1))
             )
         }
-        session.isDirty = true
         session.seedHistory()
+        session.markUnsaved()
         let item = WorkspaceItem(media: .image(session))
         items.append(item)
         selectedItemID = item.id
@@ -322,7 +339,7 @@ final class AppModel: ObservableObject {
             let data = try document.encoded()
             try data.write(to: url, options: .atomic)
             session.documentURL = url
-            session.isDirty = false
+            session.markSaved()
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         } catch {
             errorMessage = "Could not save: \(error.localizedDescription)"
@@ -610,6 +627,17 @@ final class AppModel: ObservableObject {
         imageSession?.selectedAnnotationID != nil
     }
 
+    /// A layer or an annotation is selected — what Duplicate and Arrange act on.
+    var hasSelectedStackItem: Bool {
+        guard let session = imageSession else { return false }
+        return session.selectedLayerID != nil || session.selectedAnnotationID != nil
+    }
+
+    private var selectedStackItemID: UUID? {
+        guard let session = imageSession else { return nil }
+        return session.selectedLayerID ?? session.selectedAnnotationID
+    }
+
     /// Add another open file's image into `session` as a new placed layer.
     @discardableResult
     func addDraggedImageAsLayer(_ idString: String, into session: ImageSession) -> Bool {
@@ -619,19 +647,25 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    func duplicateSelectedAnnotation() {
-        guard let session = imageSession, let id = session.selectedAnnotationID else { return }
-        session.duplicateAnnotation(id: id)
+    func duplicateSelection() {
+        guard let session = imageSession else { return }
+        if let id = session.selectedLayerID {
+            session.duplicateImageLayer(id: id)
+        } else if let id = session.selectedAnnotationID {
+            session.duplicateAnnotation(id: id)
+        }
     }
 
-    func moveSelectedAnnotation(toFront: Bool) {
-        guard let session = imageSession, let id = session.selectedAnnotationID else { return }
-        session.moveAnnotation(id: id, toFront: toFront)
+    /// Arrange ▸ Bring to Front / Send to Back, in the shared layer stack.
+    func moveSelection(toFront: Bool) {
+        guard let session = imageSession, let id = selectedStackItemID else { return }
+        session.moveStackItemToEnd(id, front: toFront)
     }
 
-    func moveSelectedAnnotation(forward: Bool) {
-        guard let session = imageSession, let id = session.selectedAnnotationID else { return }
-        session.moveAnnotation(id: id, forward: forward)
+    /// Arrange ▸ Bring Forward / Send Backward, one step in the shared layer stack.
+    func moveSelection(forward: Bool) {
+        guard let session = imageSession, let id = selectedStackItemID else { return }
+        session.moveStackItem(id, up: forward)
     }
 
     func selectAllImage() {
@@ -819,7 +853,7 @@ final class AppModel: ObservableObject {
                     }
 
                     let resizedSession = ImageSession(sourceURL: sourceURL, sourceImage: image)
-                    resizedSession.isDirty = true
+                    resizedSession.markUnsaved()
                     if !replaceMedia(.image(resizedSession), for: itemID) {
                         errorMessage = "That image was closed before the resize finished."
                     }
@@ -887,7 +921,7 @@ final class AppModel: ObservableObject {
         }
 
         let rotatedSession = ImageSession(sourceURL: session.sourceURL, sourceImage: rotated)
-        rotatedSession.isDirty = true
+        rotatedSession.markUnsaved()
         if !replaceMedia(.image(rotatedSession), for: itemID) {
             errorMessage = "That image was closed before the rotation finished."
         }
@@ -911,7 +945,7 @@ final class AppModel: ObservableObject {
             return
         }
         let newSession = ImageSession(sourceURL: session.sourceURL, sourceImage: resized)
-        newSession.isDirty = true
+        newSession.markUnsaved()
         if !replaceMedia(.image(newSession), for: itemID) {
             errorMessage = "That image was closed before the canvas resize finished."
         }
@@ -1004,7 +1038,7 @@ final class AppModel: ObservableObject {
                     finalImage = editedImage
                 }
                 let editedSession = ImageSession(sourceURL: sourceURL, sourceImage: finalImage)
-                editedSession.isDirty = true
+                editedSession.markUnsaved()
                 if !replaceMedia(.image(editedSession), for: itemID) {
                     errorMessage = "That image was closed before Magic finished."
                 }
@@ -1097,7 +1131,7 @@ final class AppModel: ObservableObject {
                 }
 
                 let enhancedSession = ImageSession(sourceURL: sourceURL, sourceImage: image)
-                enhancedSession.isDirty = true
+                enhancedSession.markUnsaved()
                 if !replaceMedia(.image(enhancedSession), for: itemID) {
                     errorMessage = "That image was closed before Enhance finished."
                 }
@@ -1138,7 +1172,7 @@ final class AppModel: ObservableObject {
                         preferredName: suggestedExportName(for: session, format: options.format)
                     )
                     try ImageRenderer.write(session, to: url, options: options)
-                    session.isDirty = false
+                    session.markSaved()
                 }
                 if options.revealAfterExport {
                     NSWorkspace.shared.activateFileViewerSelecting([directory])
@@ -1158,7 +1192,7 @@ final class AppModel: ObservableObject {
 
         do {
             try ImageRenderer.write(session, to: url, options: options)
-            session.isDirty = false
+            session.markSaved()
             if options.revealAfterExport {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
@@ -1258,7 +1292,7 @@ final class AppModel: ObservableObject {
                     to: sourceURL,
                     options: ImageExportOptions(format: formats[index])
                 )
-                session.isDirty = false
+                session.markSaved()
             }
             activeTool = .view
         } catch {
@@ -1581,22 +1615,22 @@ struct AppCommands: Commands {
 
             Divider()
 
-            Button("Duplicate") { currentAppModel?.duplicateSelectedAnnotation() }
+            Button("Duplicate") { currentAppModel?.duplicateSelection() }
                 .keyboardShortcut("d", modifiers: .command)
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
 
-            Button("Bring to Front") { currentAppModel?.moveSelectedAnnotation(toFront: true) }
+            Button("Bring to Front") { currentAppModel?.moveSelection(toFront: true) }
                 .keyboardShortcut("]", modifiers: [.command, .shift])
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
-            Button("Bring Forward") { currentAppModel?.moveSelectedAnnotation(forward: true) }
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
+            Button("Bring Forward") { currentAppModel?.moveSelection(forward: true) }
                 .keyboardShortcut("]", modifiers: .command)
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
-            Button("Send Backward") { currentAppModel?.moveSelectedAnnotation(forward: false) }
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
+            Button("Send Backward") { currentAppModel?.moveSelection(forward: false) }
                 .keyboardShortcut("[", modifiers: .command)
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
-            Button("Send to Back") { currentAppModel?.moveSelectedAnnotation(toFront: false) }
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
+            Button("Send to Back") { currentAppModel?.moveSelection(toFront: false) }
                 .keyboardShortcut("[", modifiers: [.command, .shift])
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
         }
 
         // Whole-image operations live under a dedicated "Image" menu.

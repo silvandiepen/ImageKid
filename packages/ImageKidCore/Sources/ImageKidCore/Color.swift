@@ -38,7 +38,7 @@ public enum ColorHex {
 
 /// A color picked from an image, with formatting helpers for the various
 /// clipboard/CSS representations.
-public struct SampledColor: Identifiable {
+public struct SampledColor: Identifiable, Equatable {
     public let id: UUID
     public var color: PlatformColor
 

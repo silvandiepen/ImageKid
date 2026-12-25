@@ -1188,34 +1188,39 @@ struct ImageWorkspaceView: View {
             break
 
         case .moveAnnotation(let id, let start):
+            guard value.translation != .zero else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateAnnotation(id: id) { annotation in
+            session.updateAnnotation(id: id, .live) { annotation in
                 annotation.frame = session.gridSnapped(movedRect(start, by: delta))
             }
 
         case .resizeAnnotation(let id, let corner, let start):
+            guard value.translation != .zero else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateAnnotation(id: id) { annotation in
+            session.updateAnnotation(id: id, .live) { annotation in
                 annotation.frame = session.gridSnapped(resizedRect(start, handle: corner.boxHandle, delta: delta), keepSize: false)
             }
 
         case .cornerRadius(let id, let rect):
             // Drag diagonally inward from the top-left corner to grow the radius
-            // (measured on screen, stored in source pixels).
+            // (measured on screen, stored in source pixels). A click leaves it alone.
+            guard value.translation != .zero else { return }
             let maxD = min(rect.width, rect.height) / 2
             let newRadius = min(max(min(value.location.x - rect.minX, value.location.y - rect.minY), 0), maxD)
             let radius = newRadius / max(sourcePixelScale(in: imageRect), 0.0001)
-            session.updateAnnotation(id: id) { $0.cornerRadius = radius; $0.cornerRadii = nil }
+            session.updateAnnotation(id: id, .live) { $0.cornerRadius = radius; $0.cornerRadii = nil }
 
         case .moveLayer(let id, let start):
+            guard value.translation != .zero else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateImageLayer(id: id) { layer in
+            session.updateImageLayer(id: id, .live) { layer in
                 layer.frame = session.gridSnapped(movedRect(start, by: delta))
             }
 
         case .resizeLayer(let id, let corner, let start):
+            guard value.translation != .zero else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateImageLayer(id: id) { layer in
+            session.updateImageLayer(id: id, .live) { layer in
                 layer.frame = resizedRect(start, handle: corner.boxHandle, delta: delta)
             }
 
@@ -1223,7 +1228,7 @@ struct ImageWorkspaceView: View {
             let angle = atan2(value.location.y - center.y, value.location.x - center.x)
             var degrees = startRotation + Double((angle - startAngle) * 180 / .pi)
             if NSEvent.modifierFlags.contains(.shift) { degrees = (degrees / 15).rounded() * 15 }
-            session.updateImageLayer(id: id) { $0.rotation = degrees }
+            session.updateImageLayer(id: id, .live) { $0.rotation = degrees }
 
         case .moveSelection(let start):
             let delta = normalizedDisplayTranslation(value.translation, imageRect: imageRect)
@@ -1562,22 +1567,28 @@ struct ImageWorkspaceView: View {
         }
     }
 
-    private func hitAnnotation(at point: CGPoint, imageRect: CGRect) -> Annotation? {
-        session.annotations.reversed().first { annotation in
-            guard let displayed = displayedAnnotationFrame(annotation.frame) else { return false }
-            return GeometryMapper.viewRect(from: displayed, in: imageRect)
-                .insetBy(dx: -6, dy: -6)
-                .contains(point)
-        }
-    }
-
-    private func hitLayer(at point: CGPoint, imageRect: CGRect) -> ImageLayer? {
-        session.imageLayers.reversed().first { layer in layerContains(layer, at: point, imageRect: imageRect) }
-    }
-
     private func annotationContains(_ annotation: Annotation, at point: CGPoint, imageRect: CGRect) -> Bool {
         guard annotation.isVisible, let displayed = displayedAnnotationFrame(annotation.frame) else { return false }
-        return GeometryMapper.viewRect(from: displayed, in: imageRect).insetBy(dx: -6, dy: -6).contains(point)
+        let rect = GeometryMapper.viewRect(from: displayed, in: imageRect)
+        func viewPoint(_ local: CGPoint) -> CGPoint {
+            CGPoint(x: rect.minX + local.x * rect.width, y: rect.minY + local.y * rect.height)
+        }
+        let stroke: [CGPoint]?
+        switch annotation.kind {
+        case .line(let start, let end), .arrow(let start, let end):
+            stroke = [viewPoint(start), viewPoint(end)]
+        case .freehand(let points):
+            stroke = points.map(viewPoint)
+        case .rectangle, .ellipse, .text:
+            stroke = nil
+        }
+        guard let stroke else {
+            return rect.insetBy(dx: -6, dy: -6).contains(point)
+        }
+        // Thin marks select near their stroke, not anywhere in their (often
+        // canvas-sized) bounding box.
+        let tolerance = annotation.lineWidth * sourcePixelScale(in: imageRect) / 2 + 6
+        return StrokeHitTest.distance(from: point, toPolyline: stroke) <= tolerance
     }
 
     private func layerContains(_ layer: ImageLayer, at point: CGPoint, imageRect: CGRect) -> Bool {

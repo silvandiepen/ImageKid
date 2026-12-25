@@ -127,7 +127,7 @@ struct ContentView: View {
                 currentSize: session.outputSize
             ) { size in
                 session.outputSize = size
-                session.isDirty = true
+                session.record("Resize", systemImage: "arrow.up.left.and.arrow.down.right")
             }
         case .video(let session):
             ResizeSheet(

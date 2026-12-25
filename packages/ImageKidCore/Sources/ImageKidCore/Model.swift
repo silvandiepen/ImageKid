@@ -85,8 +85,8 @@ public enum AnnotationTextAlignment: String, CaseIterable, Identifiable {
 
 /// A vector annotation — shape, line, arrow, freehand path, or text — placed in
 /// the base image's normalised (0…1) source space.
-public struct Annotation: Identifiable {
-    public enum Kind {
+public struct Annotation: Identifiable, Equatable {
+    public enum Kind: Equatable {
         case rectangle
         case ellipse
         case line(start: CGPoint, end: CGPoint)
@@ -244,8 +244,9 @@ public struct Annotation: Identifiable {
 
 /// A placed raster image composited above the base image and below vector
 /// annotations. `frame` is normalised in the base-image source space (0…1),
-/// matching `Annotation.frame`.
-public struct ImageLayer: Identifiable {
+/// matching `Annotation.frame`. Equality compares images by identity: edits
+/// replace an image rather than mutate it.
+public struct ImageLayer: Identifiable, Equatable {
     public let id: UUID
     public var name: String
     public var image: PlatformImage
@@ -316,7 +317,7 @@ public enum StackItem: Identifiable {
 
 /// An organisational group over image layers. Toggling group visibility gates
 /// all members; members keep their own z-order in the flat layer stack.
-public struct LayerGroup: Identifiable {
+public struct LayerGroup: Identifiable, Equatable {
     public let id: UUID
     public var name: String
     public var memberIDs: [UUID]

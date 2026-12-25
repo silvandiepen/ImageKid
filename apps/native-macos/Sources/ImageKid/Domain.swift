@@ -335,6 +335,21 @@ final class ImageSession: ObservableObject {
         var selectedColorIDs: Set<UUID>
         var backgroundRemovedImage: NSImage?
         var baseUnlocked: Bool
+
+        /// Same document content, ignoring which items happen to be selected, so a
+        /// click that only changes the selection never becomes a history step.
+        func hasSameContent(as other: EditSnapshot) -> Bool {
+            cropRect == other.cropRect
+                && cropAspectRatio == other.cropAspectRatio
+                && outputSize == other.outputSize
+                && resizePreservesAspect == other.resizePreservesAspect
+                && annotations == other.annotations
+                && imageLayers == other.imageLayers
+                && layerGroups == other.layerGroups
+                && sampledColors == other.sampledColors
+                && backgroundRemovedImage === other.backgroundRemovedImage
+                && baseUnlocked == other.baseUnlocked
+        }
     }
 
     struct HistoryEntry: Identifiable {
@@ -350,6 +365,16 @@ final class ImageSession: ObservableObject {
     @Published private(set) var historyIndex = 0
     private var isRestoringHistory = false
     private let historyLimit = 200
+
+    /// The history entry whose state is the file on disk; nil when the content
+    /// has never been saved (a new document, or the result of Rotate or Enhance).
+    private var savedEntryID: UUID?
+
+    /// A continuous edit (slider drag, colour well, typing) extends the step it
+    /// started instead of adding one per change, until it pauses this long.
+    private let coalescingWindow: TimeInterval = 1.0
+    private var coalescingKey: String?
+    private var coalescingDeadline = Date.distantPast
 
     var canUndo: Bool { historyIndex > 0 }
     var canRedo: Bool { historyIndex < history.count - 1 }
@@ -464,6 +489,15 @@ final class ImageSession: ObservableObject {
         record(up ? "Bring forward" : "Send backward", systemImage: "square.3.layers.3d")
     }
 
+    /// Arrange ▸ Bring to Front / Send to Back: move an item above (or below)
+    /// everything else in the unified stack.
+    func moveStackItemToEnd(_ id: UUID, front: Bool) {
+        guard imageLayers.contains(where: { $0.id == id }) || annotations.contains(where: { $0.id == id }) else { return }
+        setStackZ(id, front ? nextStackZ : minStackZ - 1)
+        normalizeStackZ()
+        record(front ? "Bring to front" : "Send to back", systemImage: "square.3.layers.3d")
+    }
+
     private func stackZ(of id: UUID) -> Double {
         if let l = imageLayers.first(where: { $0.id == id }) { return l.z }
         if let a = annotations.first(where: { $0.id == id }) { return a.z }
@@ -480,22 +514,53 @@ final class ImageSession: ObservableObject {
         normalizeStackZ()
         history = [HistoryEntry(name: "Open", systemImage: "photo", snapshot: currentSnapshot())]
         historyIndex = 0
+        savedEntryID = history[0].id
+        coalescingKey = nil
+        refreshDirty()
     }
 
     /// Record a named history step capturing the state *after* a completed edit.
-    /// Truncates any redoable steps ahead of the cursor.
-    func record(_ name: String, systemImage: String) {
+    /// Truncates any redoable steps ahead of the cursor. Nothing is recorded when
+    /// the content didn't change (a click, a drag back to the start).
+    ///
+    /// Pass a `coalescingKey` for continuous edits: repeated calls with the same key
+    /// within `coalescingWindow` update one step instead of adding a step each.
+    func record(_ name: String, systemImage: String, coalescingKey key: String? = nil) {
         guard !isRestoringHistory else { return }
         if history.isEmpty { seedHistory() }
+        let snapshot = currentSnapshot()
+        let now = Date()
+
+        if let key, key == coalescingKey, now < coalescingDeadline,
+           historyIndex == history.count - 1, historyIndex > 0 {
+            coalescingDeadline = now.addingTimeInterval(coalescingWindow)
+            if snapshot.hasSameContent(as: history[historyIndex - 1].snapshot) {
+                // The burst returned to where it started: no step at all.
+                history.removeLast()
+                historyIndex -= 1
+                coalescingKey = nil
+            } else {
+                history[historyIndex] = HistoryEntry(name: name, systemImage: systemImage, snapshot: snapshot)
+            }
+            refreshDirty()
+            return
+        }
+
+        guard !snapshot.hasSameContent(as: history[historyIndex].snapshot) else {
+            refreshDirty()
+            return
+        }
         if historyIndex < history.count - 1 {
             history.removeSubrange((historyIndex + 1)...)
         }
-        history.append(HistoryEntry(name: name, systemImage: systemImage, snapshot: currentSnapshot()))
+        history.append(HistoryEntry(name: name, systemImage: systemImage, snapshot: snapshot))
         if history.count > historyLimit + 1 {
             history.removeFirst(history.count - (historyLimit + 1))
         }
         historyIndex = history.count - 1
-        isDirty = historyIndex != 0
+        coalescingKey = key
+        coalescingDeadline = now.addingTimeInterval(coalescingWindow)
+        refreshDirty()
     }
 
     func undo() { jump(to: historyIndex - 1) }
@@ -508,10 +573,31 @@ final class ImageSession: ObservableObject {
         restore(history[index].snapshot)
         isRestoringHistory = false
         historyIndex = index
+        coalescingKey = nil
         draftCropRect = nil
         draftOutputSize = nil
         selectionRect = nil
-        isDirty = index != 0
+        refreshDirty()
+    }
+
+    /// The current state is what's on disk (after Save, Save As or Export).
+    func markSaved() {
+        guard history.indices.contains(historyIndex) else { return }
+        savedEntryID = history[historyIndex].id
+        coalescingKey = nil
+        refreshDirty()
+    }
+
+    /// The content has never been saved: a new document, or one produced by an
+    /// operation that replaced the image (Rotate, Canvas Size, Enhance, Magic).
+    func markUnsaved() {
+        savedEntryID = nil
+        refreshDirty()
+    }
+
+    private func refreshDirty() {
+        let currentID = history.indices.contains(historyIndex) ? history[historyIndex].id : nil
+        isDirty = currentID == nil || currentID != savedEntryID
     }
 
     init(sourceURL: URL?, sourceImage: NSImage) {
@@ -619,12 +705,31 @@ final class ImageSession: ObservableObject {
     func updateSample(id: UUID, color: NSColor) {
         guard let index = sampledColors.firstIndex(where: { $0.id == id }) else { return }
         sampledColors[index].color = color
+        record("Edit colour", systemImage: "eyedropper", coalescingKey: "sample:\(id)")
     }
 
-    func updateAnnotation(id: UUID, _ update: (inout Annotation) -> Void) {
+    /// How a change to an item enters the history.
+    enum EditRecording {
+        /// A history step (named, or named after the item); a continuous burst on
+        /// the same item — slider, colour well, typing — becomes one step.
+        case step(String? = nil)
+        /// Part of a canvas gesture, which records one step when it ends.
+        case live
+    }
+
+    func updateAnnotation(id: UUID, _ recording: EditRecording = .step(), _ update: (inout Annotation) -> Void) {
         guard let index = annotations.firstIndex(where: { $0.id == id }) else { return }
         update(&annotations[index])
-        isDirty = true
+        guard case .step(let name) = recording else {
+            isDirty = true
+            return
+        }
+        let isText = annotations[index].isText
+        record(
+            name ?? (isText ? "Edit text" : "Edit shape"),
+            systemImage: isText ? "textformat" : "pencil.tip.crop.circle",
+            coalescingKey: "annotation:\(id)"
+        )
     }
 
     func removeAnnotation(id: UUID) {
@@ -753,61 +858,6 @@ final class ImageSession: ObservableObject {
         return newLayer.id
     }
 
-    /// Reorder an annotation in the draw stack. Later entries render on top.
-    func moveAnnotation(id: UUID, toFront: Bool) {
-        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return }
-        let annotation = annotations.remove(at: index)
-        if toFront {
-            annotations.append(annotation)
-        } else {
-            annotations.insert(annotation, at: 0)
-        }
-        record(toFront ? "Bring to front" : "Send to back", systemImage: "square.3.layers.3d")
-    }
-
-    func moveAnnotation(id: UUID, forward: Bool) {
-        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return }
-        let target = forward ? index + 1 : index - 1
-        guard target >= 0, target < annotations.count else { return }
-        annotations.swapAt(index, target)
-        record(forward ? "Bring forward" : "Send backward", systemImage: "square.3.layers.3d")
-    }
-
-    /// Move an annotation to an explicit stack index (used by the Layers panel).
-    func moveAnnotation(id: UUID, toIndex destination: Int) {
-        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return }
-        let clamped = max(0, min(destination, annotations.count - 1))
-        guard clamped != index else { return }
-        let annotation = annotations.remove(at: index)
-        annotations.insert(annotation, at: clamped)
-        record("Reorder layer", systemImage: "square.3.layers.3d")
-    }
-
-    /// Drag-reorder in the Layers panel's visual (front-to-back) order: move the
-    /// dragged annotation so it takes the target's slot.
-    func reorderAnnotationVisual(moving sourceID: UUID, onto targetID: UUID) {
-        guard sourceID != targetID else { return }
-        var visual = Array(annotations.reversed())
-        guard let from = visual.firstIndex(where: { $0.id == sourceID }) else { return }
-        let moved = visual.remove(at: from)
-        guard let targetIdx = visual.firstIndex(where: { $0.id == targetID }) else { return }
-        visual.insert(moved, at: targetIdx)
-        annotations = Array(visual.reversed())
-        record("Reorder layer", systemImage: "arrow.up.arrow.down")
-    }
-
-    /// Drag-reorder image layers in the Layers panel's visual (front-to-back) order.
-    func reorderImageLayerVisual(moving sourceID: UUID, onto targetID: UUID) {
-        guard sourceID != targetID else { return }
-        var visual = Array(imageLayers.reversed())
-        guard let from = visual.firstIndex(where: { $0.id == sourceID }) else { return }
-        let moved = visual.remove(at: from)
-        guard let targetIdx = visual.firstIndex(where: { $0.id == targetID }) else { return }
-        visual.insert(moved, at: targetIdx)
-        imageLayers = Array(visual.reversed())
-        record("Reorder layer", systemImage: "arrow.up.arrow.down")
-    }
-
     // MARK: - Image layers
 
     /// Add a placed image as a new layer, centred and scaled to ~half the canvas.
@@ -834,10 +884,14 @@ final class ImageSession: ObservableObject {
         return layer.id
     }
 
-    func updateImageLayer(id: UUID, _ update: (inout ImageLayer) -> Void) {
+    func updateImageLayer(id: UUID, _ recording: EditRecording = .step(), _ update: (inout ImageLayer) -> Void) {
         guard let index = imageLayers.firstIndex(where: { $0.id == id }) else { return }
         update(&imageLayers[index])
-        isDirty = true
+        guard case .step(let name) = recording else {
+            isDirty = true
+            return
+        }
+        record(name ?? "Edit layer", systemImage: "photo.on.rectangle", coalescingKey: "layer:\(id)")
     }
 
     /// Promote the locked base image to a normal, transformable layer at the
@@ -1060,14 +1114,6 @@ final class ImageSession: ObservableObject {
         record("Edit mask", systemImage: "paintbrush.pointed")
     }
 
-    func moveImageLayer(id: UUID, forward: Bool) {
-        guard let index = imageLayers.firstIndex(where: { $0.id == id }) else { return }
-        let target = forward ? index + 1 : index - 1
-        guard target >= 0, target < imageLayers.count else { return }
-        imageLayers.swapAt(index, target)
-        record(forward ? "Bring layer forward" : "Send layer backward", systemImage: "square.3.layers.3d")
-    }
-
     // MARK: - Layer transform
 
     func rotateLayer90(id: UUID, clockwise: Bool) {
@@ -1084,9 +1130,7 @@ final class ImageSession: ObservableObject {
     }
 
     func setLayerRotation(id: UUID, degrees: Double) {
-        guard let i = imageLayers.firstIndex(where: { $0.id == id }) else { return }
-        imageLayers[i].rotation = degrees
-        isDirty = true
+        updateImageLayer(id: id, .step("Rotate layer")) { $0.rotation = degrees }
     }
 
     func resetLayerTransform(id: UUID) {
