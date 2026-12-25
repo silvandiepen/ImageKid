@@ -1,9 +1,10 @@
 import Foundation
+import ImageKidInference
 
 /// Downloads the Best Quality Core ML models on demand from R2
 /// (models-data.hakobs.com) and caches them in Application Support, so they don't
-/// bloat the app binary. A `.mlpackage` is just three files, downloaded and
-/// reassembled into the package layout `PackageModelProvider` expects.
+/// bloat the app binary. The files, their pinned checksums and the verified
+/// download are `HostedModel` / `HostedModelInstaller`, shared with the Mac app.
 @MainActor
 final class ModelDownloader: ObservableObject {
     enum Model: String, CaseIterable, Identifiable {
@@ -31,6 +32,15 @@ final class ModelDownloader: ObservableObject {
             case .auraSR: "196 MB"
             }
         }
+
+        var hosted: HostedModel {
+            switch self {
+            case .birefnet: .birefnet
+            case .u2net: .u2net
+            case .realESRGAN: .realESRGAN
+            case .auraSR: .auraSR
+            }
+        }
     }
 
     enum State: Equatable {
@@ -39,17 +49,6 @@ final class ModelDownloader: ObservableObject {
         case ready
         case failed(String)
     }
-
-    /// Public R2 custom domain. Models live under `v1/<Name>/…`.
-    static let baseURL = URL(string: "https://models-data.hakobs.com/v1")!
-
-    /// Each single-model `.mlpackage` is these three files (remote name → local
-    /// path inside the package).
-    private static let files: [(remote: String, local: String)] = [
-        ("Manifest.json", "Manifest.json"),
-        ("model.mlmodel", "Data/com.apple.CoreML/model.mlmodel"),
-        ("weight.bin", "Data/com.apple.CoreML/weights/weight.bin")
-    ]
 
     /// Called after any state change so an owner (InferenceModel) can re-publish.
     var onChange: (() -> Void)?
@@ -67,12 +66,10 @@ final class ModelDownloader: ObservableObject {
         modelsDirectory.appendingPathComponent("\(model.rawValue).mlpackage", isDirectory: true)
     }
 
-    /// A model is usable once all of its files are on disk.
+    /// A model is usable once all of its files are on disk (they are checked before
+    /// they land).
     func isDownloaded(_ model: Model) -> Bool {
-        let package = localPackageURL(for: model)
-        return Self.files.allSatisfy {
-            FileManager.default.fileExists(atPath: package.appendingPathComponent($0.local).path)
-        }
+        model.hosted.isInstalled(at: localPackageURL(for: model))
     }
 
     func state(_ model: Model) -> State {
@@ -86,30 +83,19 @@ final class ModelDownloader: ObservableObject {
 
         Task {
             do {
-                let package = localPackageURL(for: model)
-                for (index, file) in Self.files.enumerated() {
-                    let remote = Self.baseURL
-                        .appendingPathComponent(model.rawValue)
-                        .appendingPathComponent(file.remote)
-                    let destination = package.appendingPathComponent(file.local)
-                    try FileManager.default.createDirectory(
-                        at: destination.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    let (temporary, response) = try await URLSession.shared.download(from: remote)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                        throw URLError(.badServerResponse)
+                // Verified into a staging folder and swapped in whole: a failed or
+                // tampered download installs nothing and keeps any previous copy.
+                try await HostedModelInstaller.install(
+                    model.hosted,
+                    at: localPackageURL(for: model),
+                    progress: { fraction in
+                        Task { @MainActor in
+                            if case .downloading = self.states[model] { self.states[model] = .downloading(fraction) }
+                        }
                     }
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        try FileManager.default.removeItem(at: destination)
-                    }
-                    try FileManager.default.moveItem(at: temporary, to: destination)
-                    states[model] = .downloading(Double(index + 1) / Double(Self.files.count))
-                }
+                )
                 states[model] = .ready
             } catch {
-                // Drop a partial download so `isDownloaded` stays honest.
-                try? FileManager.default.removeItem(at: localPackageURL(for: model))
                 states[model] = .failed(error.localizedDescription)
             }
         }
@@ -118,10 +104,7 @@ final class ModelDownloader: ObservableObject {
     func remove(_ model: Model) {
         try? FileManager.default.removeItem(at: localPackageURL(for: model))
         // PackageModelProvider caches the compiled model next to the package.
-        let compiled = localPackageURL(for: model)
-            .deletingPathExtension()
-            .appendingPathExtension("mlmodelc")
-        try? FileManager.default.removeItem(at: compiled)
+        try? FileManager.default.removeItem(at: HostedModel.compiledModelURL(forPackage: localPackageURL(for: model)))
         states[model] = .notDownloaded
     }
 }

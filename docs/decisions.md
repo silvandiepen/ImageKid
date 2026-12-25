@@ -4,11 +4,11 @@
 
 ImageKid is implemented in Swift using SwiftUI and Apple media frameworks. Native file handling, menus, keyboard commands, colour management, video playback, accessibility, and distribution behaviour are core product requirements.
 
-## D-002 — Media-first window
+## D-002 — Media-first window (superseded by D-017)
 
 The image or video occupies the window. There is no permanent sidebar, inspector, layer panel, or multitrack timeline. A floating action bar and native menus expose tools progressively.
 
-## D-003 — One media item per window
+## D-003 — One media item per window (superseded by D-017)
 
 A window owns one image or one video session. Multiple files open in multiple windows rather than becoming tabs, a browser, or a project library.
 
@@ -50,7 +50,7 @@ Video has playback, a scrubber, and optional annotation start/end ranges. Multip
 
 The repository must build and test now. App Sandbox entitlements, signing, notarisation, App Store metadata, and a production `.app` archive are separate release tasks and must not be implied by a successful SwiftPM build.
 
-## D-013 — Optional Best Quality add-ons as downloaded local runtimes
+## D-013 — Optional Best Quality add-ons as downloaded local runtimes (mechanism superseded by D-018)
 
 ImageKid ships two opt-in Best Quality add-ons alongside the built-in engines: AI upscaling via a downloaded Real-ESRGAN `ncnn-vulkan` runtime, and AI background removal via a downloaded ONNX model plus a locally built `rembg` Python runtime. Both download on demand from Settings, store to Application Support, and run on-device as subprocesses. They remain fully offline at inference time and use no accounts, cloud processing, or paid APIs.
 
@@ -77,3 +77,36 @@ D-015 recorded that Slicer must not inherit the batch queue, and `slicer.md` lis
 The reasoning behind D-015 stands and is unchanged: the interface is still one media-first canvas with direct manipulation, not a queue with per-file status rows. What the filmstrip adds is the ability to keep several sheets open, apply one layout across all of them, and export them in a single run — the repeat case a slicing tool actually gets used for. Nothing about it makes the operation less spatial or less manual.
 
 Single-image use is untouched: the filmstrip only appears once a second image is open.
+
+## D-017 — ImageKid is a layered editor
+
+Recorded 2026-09-23 from Sil's direction after the Compositor investigation
+(`~/Projects/ImageKid/research/2026-09-23-compositor-investigation.md`, card IMAGEKID-028). This
+supersedes D-002 and D-003, which the editor had already outgrown without a decision.
+
+ImageKid is a focused layered image editor, not a single-image viewer with markup. One window
+holds several documents (the Files panel); a document is a base image plus image layers (masks,
+groups, blend modes, opacity) and editable vector annotations in one shared stack, with a named
+History and the layered `.imagekid` format. The goal is to be better than Compositor at the work
+people bring to a Mac image editor — quick, precise, local — while keeping what made ImageKid
+distinct: the media fills the window, panels are dockable and minimisable rather than permanent
+chrome, tools appear when relevant, and everything runs on the Mac.
+
+Compositor (Robbie Tilton, MIT) is a reference for concepts only. We study how it solves
+problems and build our own implementation; no Compositor code is copied or ported, so no
+attribution is required. D-004, D-005 and D-007 still apply; the photo catalogue, nonlinear
+video editing and cloud processing stay out of scope.
+
+## D-018 — Core ML models download as verified data
+
+D-014's direction is implemented: the optional Best Quality engines (BiRefNet and U²-Net
+background removal, Real-ESRGAN upscaling, AuraSR enhancement) are Core ML packages downloaded
+as data from the ImageKid model server (`models-data.hakobs.com/v1`) and run in-process through
+`ImageKidInference` on macOS and iOS. The ncnn-Vulkan and rembg/Python runtimes of D-013 are gone.
+
+Every file's size and SHA-256 is pinned in the app (`HostedModel`); `HostedModelInstaller`
+downloads into a staging folder, verifies, and only then replaces the installed package, so a
+truncated, corrupted or swapped download installs nothing. The sandboxed ImageKid build carries
+`com.apple.security.network.client` for this and for Magic (D-006) — the only two network uses,
+both started by the user. The companion apps stay offline: they import packages the user picks.
+

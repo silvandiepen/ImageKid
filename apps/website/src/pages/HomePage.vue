@@ -22,7 +22,7 @@
     <section id="apps" :class="bemm('apps')">
       <div :class="bemm('section-intro')">
         <p :class="bemm('eyebrow')">The apps</p>
-        <h2 :class="bemm('heading')">Four apps. One stubborn principle.</h2>
+        <h2 :class="bemm('heading')">Five apps. One stubborn principle.</h2>
         <p :class="bemm('section-copy')">All four run on the same on-device engine. Take the full editor, a focused batch tool, or the vector one.</p>
       </div>
       <div :class="bemm('app-grid')">

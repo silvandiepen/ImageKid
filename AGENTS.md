@@ -1,6 +1,6 @@
 # ImageKid agent guide
 
-ImageKid is a monorepo containing a native macOS media utility and its static product website. Read this file before changing code.
+ImageKid is a monorepo containing the ImageKid layered image editor (macOS and iOS, D-017), its companion apps (Upscale, Cutout, Slicer, Sculptor), the Fekthor and Inka editors, shared packages, and the static product website. Read this file before changing code.
 
 ## Sources of truth
 
@@ -11,14 +11,14 @@ Use these documents in order when claims differ:
 3. `docs/release-boundary.md` for distribution status.
 4. `docs/decisions.md`, `docs/architecture.md`, and `docs/roadmap.md` for context and sequencing.
 
-Never present planned work as implemented. Video currently supports basic local playback only. There is no packaged, signed, notarised, or App Store release.
+Never present planned work as implemented. Video currently supports basic local playback only. Nothing is released: Upscale, Cutout, and Slicer have signed App Store builds awaiting submission, and nothing is notarised for direct download (see `docs/release-boundary.md`).
 
 ## Boundaries
 
 - `apps/native-macos` owns Swift, SwiftUI/AppKit behavior, media processing, and native tests.
 - `apps/website` owns the Vue product site and public web documentation. It must not become a second implementation of the app.
 - `packages` is reserved for reusable code. Apps may depend on packages; apps never import from one another.
-- Native work remains local-first: no accounts, telemetry, analytics, ads, uploads, cloud fallback, paid APIs, or runtime downloads.
+- Native work remains local-first: no accounts, telemetry, analytics, ads, or cloud fallback. The only network use is user-started and recorded: optional Core ML model downloads, verified against the SHA-256s pinned in `ImageKidInference`'s `HostedModel` (D-013), and Magic, which sends the chosen image to OpenAI with the user's own key (D-006). Add no other connection without a decision entry.
 - Keep image geometry in normalised media coordinates. Never export a screenshot of the viewport or overwrite source media implicitly.
 
 ## Vue website

@@ -10,21 +10,21 @@ download.
 
 ## Best Quality (optional add-on)
 
-Optional AI upscaling through an app-managed local Real-ESRGAN `ncnn-vulkan`
-runtime. The runtime and `realesrgan-x4plus` model weights are downloaded from
-Settings, stored in Application Support, and executed on-device as a subprocess
-during exports that enlarge the cropped source. It is opt-in, runs locally, and
-makes no cloud or paid-API calls.
+Optional AI upscaling with Real-ESRGAN, and Enhance with Real-ESRGAN or AuraSR,
+as Core ML models run in-process through `ImageKidInference` on macOS and iOS.
+The models download on request from Settings (or a Best Quality offer), are
+verified against pinned SHA-256 checksums before they install, and are stored in
+the shared ImageKid App Group. It is opt-in, runs locally, and makes no cloud or
+paid-API calls. See D-018.
 
-Source: `apps/native-macos/Sources/ImageKid/UpscaleService.swift`.
+Source: `apps/native-macos/Sources/ImageKid/UpscaleService.swift` and
+`packages/ImageKidInference`.
 
 ## Direction
 
-The download-a-runtime-and-execute approach is macOS-specific and cannot move
-to iOS (no subprocesses; App Store review prohibits downloading executable
-code; no Vulkan). The intended direction is to convert the same model to Core
-ML and run inference in-process on both platforms, which also lets macOS retire
-the downloaded runtime. See [ios-feasibility.md](ios-feasibility.md).
+Done: the earlier macOS-only `ncnn-vulkan` runtime was replaced by the Core ML
+path above, which is what made the iOS version possible. See
+[ios-feasibility.md](ios-feasibility.md) for the reasoning.
 
 ## History
 

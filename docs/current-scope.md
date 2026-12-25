@@ -1,19 +1,21 @@
 # Current scope
 
-The active ImageKid core scope is the non-AI media utility:
+ImageKid is a focused layered image editor (D-017). Its core scope:
 
 - image and basic video viewing;
 - zoom and pan;
 - colour inspection and palettes;
-- crop and standard resize;
-- annotations;
-- image and video export;
+- crop, standard resize, canvas size, rotate and flip;
+- annotations and text;
+- image layers with masks, groups, blend modes and opacity, arranged with smart guides;
+- a named undo history and layered `.imagekid` documents;
+- image export at the document's exact pixel size;
 - offline, native macOS behaviour.
 
-Beyond the core utility, two opt-in Best Quality add-ons ship as downloaded
-local runtimes: AI upscaling (Real-ESRGAN) and AI background removal (ISNet via
-rembg). They are optional and must not block or shape the core non-AI
-workflows. See `decisions.md` (D-013) and `ios-feasibility.md`.
+Beyond the core, opt-in Best Quality engines ship as Core ML models downloaded
+on request and verified before install: AI upscaling and enhancement
+(Real-ESRGAN, AuraSR) and AI background removal (BiRefNet). They are optional
+and must not block or shape the core workflows. See `decisions.md` (D-018).
 
 The repository also has separate focused companion-app scope. ImageKid Upscale
 and ImageKid Cutout have initial macOS targets. ImageKid Slicer has a first

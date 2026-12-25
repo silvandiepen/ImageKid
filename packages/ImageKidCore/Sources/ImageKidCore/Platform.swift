@@ -57,31 +57,75 @@ public enum PlatformRender {
         return .fromCGImage(cg, size: size)
     }
 
-    /// Draw into an image with a bottom-left origin, y-up CoreGraphics context —
-    /// matching AppKit's `NSImage.lockFocus` convention on both platforms.
-    public static func image(size: CGSize, _ draw: (CGContext) -> Void) -> PlatformImage {
+    /// The colour space renders use when the caller doesn't pass one.
+    public static let defaultColorSpace: CGColorSpace =
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    /// The RGB colour space of `image` when a bitmap context can render into it
+    /// (so a Display P3 photo keeps its gamut), otherwise sRGB.
+    public static func renderColorSpace(for image: CGImage?) -> CGColorSpace {
+        guard let space = image?.colorSpace, space.model == .rgb, space.supportsOutput else {
+            return defaultColorSpace
+        }
+        return space
+    }
+
+    /// Draw into an image of exactly `size` pixels, in a bottom-left origin,
+    /// y-up CoreGraphics context on both platforms.
+    ///
+    /// The bitmap is always scale 1: never the screen's backing scale, which is
+    /// what `NSImage.lockFocus` renders at (and why it doubled output on Retina).
+    /// On macOS the context is also current for AppKit drawing, so `NSBezierPath`,
+    /// `NSImage.draw` and `NSString.draw` land in the same bitmap.
+    /// Returns nil only when the bitmap can't be allocated.
+    public static func image(
+        size: CGSize,
+        colorSpace: CGColorSpace? = nil,
+        _ draw: (CGContext) -> Void
+    ) -> PlatformImage? {
+        let width = max(1, Int(size.width.rounded()))
+        let height = max(1, Int(size.height.rounded()))
+        let pixelSize = CGSize(width: width, height: height)
+        let space = colorSpace ?? defaultColorSpace
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+
         #if canImport(AppKit)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        if let ctx = NSGraphicsContext.current?.cgContext {
-            draw(ctx)
-        }
-        image.unlockFocus()
-        return image
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        draw(ctx)
+        NSGraphicsContext.restoreGraphicsState()
         #elseif canImport(UIKit)
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        return renderer.image { rendererContext in
-            let ctx = rendererContext.cgContext
-            // Flip UIKit's top-left origin to bottom-left y-up to match AppKit.
-            ctx.translateBy(x: 0, y: size.height)
-            ctx.scaleBy(x: 1, y: -1)
-            draw(ctx)
-        }
+        UIGraphicsPushContext(ctx)
+        draw(ctx)
+        UIGraphicsPopContext()
         #else
-        return PlatformImage()
+        draw(ctx)
         #endif
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return .fromCGImage(cgImage, size: pixelSize)
+    }
+}
+
+public extension PlatformImage {
+    /// The size of the backing bitmap in pixels. Differs from `size` (points)
+    /// for files that carry a DPI other than 72, such as 144-DPI Retina screenshots.
+    var bitmapPixelSize: CGSize {
+        if let cgImage = cgImageForRendering {
+            return CGSize(width: cgImage.width, height: cgImage.height)
+        }
+        return size
     }
 }
 

@@ -122,7 +122,7 @@ Batch-specific principles for Upscale and Cutout:
 ### Core workflow
 
 1. Drop images into the queue.
-2. Choose scale: `2x`, `4x`, `8x`, or custom percentage.
+2. Choose scale: `2x`, `4x`, or `8x`.
 3. Choose quality engine:
    - **Standard**: always available, fast, deterministic Core Image path.
    - **Best Quality**: Core ML upscaler when installed in the shared model cache.
@@ -180,15 +180,12 @@ The queue runner must capture immutable inputs before processing starts: source 
 ### Core workflow
 
 1. Drop images into the queue.
-2. Choose background removal quality:
-   - **Built-in**: Apple Vision, always available.
-   - **Best Quality**: Core ML cutout model when installed in the shared model cache.
-3. Choose edge treatment:
-   - Clean.
-   - Soft edge.
-   - Preserve fine hair/detail.
-4. Choose output destination.
-5. Click **Generate**.
+2. Choose the engine:
+   - **Subject**: Apple Vision with its edge pulled onto the photo's own edges; always available, no download.
+   - **Best Subject**: the BiRefNet Core ML model, once it has been imported into the shared model cache.
+   - **Flat Backdrop**: renders and product shots on one flat colour.
+3. Choose output destination.
+4. Click **Generate**.
 
 ### Queue row
 
@@ -228,7 +225,7 @@ Use `packages/ImageKidInference` as the shared engine boundary:
 - `VisionBackgroundRemover` for Built-in.
 - `CoreMLBackgroundRemover` for Best Quality.
 
-The first version should not include manual mask refinement. If refinement is needed, open the file in full ImageKid.
+A finished item opens in the cutout editor, where brush and region **Remove** / **Add Back** refine the mask by hand.
 
 ## ImageKid Slicer
 
@@ -266,31 +263,36 @@ There is no separate export/settings screen in the first release. `Command-S` pe
 
 ### Explicit first-release exclusions
 
-Slicer does not initially include automatic object detection, AI slice detection, whitespace/grid detection, multiple source images, batch queues, persistent `.slice` projects, polygon slices, editing/annotation tools, sprite metadata, or export-setting panels.
+The first release still excludes polygon slices, editing and annotation tools, sprite metadata, and batch queues. Guide suggestions and element detection, several source images in a filmstrip (D-016), `.slicer` session files, and export options have since shipped; see `slicer.md`.
 
 See [ImageKid Slicer](slicer.md) for detailed interaction, coordinate, implementation, accessibility, testing, safety, and acceptance criteria.
 
 ## App targets
 
-Current implemented native macOS companion targets:
+Current implemented native macOS companion targets (the bundle display name is what the Dock and Finder show):
 
 - `ImageKidUpscale`
-  - Display name: `ImageKid Upscale`
+  - Bundle display name: `Upscale`
   - Bundle id: `com.hakobs.imagekid.upscale`
   - Category: Graphics & Design
 
 - `ImageKidCutout`
-  - Display name: `ImageKid Cutout`
+  - Bundle display name: `Cutout`
   - Bundle id: `com.hakobs.imagekid.cutout`
   - Category: Graphics & Design
 
-Planned native macOS companion targets:
-
 - `ImageKidSlicer`
-  - Display name: `ImageKid Slicer`
-  - Proposed bundle id: `com.hakobs.imagekid.slicer`
+  - Bundle display name: `Slicer`
+  - Bundle id: `com.hakobs.imagekid.slicer`
   - Category: Graphics & Design
   - No network entitlement.
+
+- `ImageKidSculptor`
+  - Bundle display name: `ImageKid Sculptor`
+  - Bundle id: `com.hakobs.imagekid.sculptor`
+  - Sandboxed with a bundled Python runtime; network entitlement for its model install. Outside the current release boundary; see `sculptor.md`.
+
+Planned native macOS companion targets:
 
 - `ImageKidConvert`
   - Display name: `ImageKid Convert`

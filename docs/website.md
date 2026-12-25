@@ -8,11 +8,14 @@ Routes:
 
 - `/` — product promise, workflow, current capabilities, privacy, and source-build status.
 - `/features` — explicit current and incomplete feature ledger.
+- `/imagekid`, `/fekthor`, `/inka`, `/upscale`, `/cutout` — one page per app in the registry (`src/data/apps.ts`).
 - `/docs` — documentation index.
 - `/docs/getting-started` — macOS requirements and real build commands.
 - `/docs/workflows` — menus, keyboard controls, edits, export, and limitations.
 - `/docs/architecture` — native/web boundaries and technical structure.
 - `/docs/roadmap` — current, next, and deferred work.
+- `/docs/imagekid`, `/docs/fekthor`, `/docs/inka` — per-app documentation.
+- `/acknowledgements` — third-party notices.
 - `/support`, `/privacy`, `/terms` — mandatory support and policy pages.
 - `/not-found` — explicit fallback target.
 

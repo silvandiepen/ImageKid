@@ -162,7 +162,7 @@ Slices are automatically named in creation order:
 - `Slice 2`
 - `Slice 3`
 
-A slice can be renamed in its inspector or in the slices list (**View ▸ Show Slices List**, `⌥⌘S`), which is closed by default. Clearing the name field restores the automatic `Slice n` name. A custom name replaces `slice-01` in the exported filename and still gets collision protection.
+A slice can be renamed in its inspector or in the slices list (**View ▸ Show Slices List**, `⌃⌘S`), which is closed by default. Clearing the name field restores the automatic `Slice n` name. A custom name replaces `slice-01` in the exported filename and still gets collision protection.
 
 ## Tool bar
 
@@ -257,7 +257,7 @@ Lock with `⌘L`, from a slice's context menu, from its row in the slices list, 
 
 ## Slices list
 
-An optional sidebar (`⌥⌘S`), closed by default. Each row shows a thumbnail of the slice's own region, its editable name, its exact pixel size, a lock toggle, and a delete button. Selecting a row selects the slice on the canvas.
+An optional sidebar (`⌃⌘S`), closed by default. Each row shows a thumbnail of the slice's own region, its editable name, its exact pixel size, a lock toggle, and a delete button. Selecting a row selects the slice on the canvas.
 
 ## Slice inspector
 
@@ -561,16 +561,16 @@ Slicer should feel instant for normal image sheets.
 
 ## Explicit non-goals for the first release
 
-Do not add:
+Do not add (three items have since shipped as optional accelerators, marked below; each
+produces ordinary editable slices or state, and manual slicing stays the complete workflow):
 
-- automatic object detection;
+- automatic object detection — *shipped as **Detect Elements***;
 - AI-powered slice detection;
-- grid recognition;
-- automatic whitespace detection;
+- grid recognition and automatic whitespace detection — *shipped as **Suggest Guides***;
 - OCR;
 - sprite metadata generation;
 - a batch queue;
-- persistent `.slice` project files;
+- persistent project files — *shipped as `.slicer` session files (see "Sessions")*;
 - a layer inspector;
 - an always-visible sidebar (the slices list is opt-in and closed by default);
 - arbitrary polygon or freehand slices;

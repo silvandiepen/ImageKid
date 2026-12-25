@@ -31,6 +31,8 @@ struct ImageWorkspaceView: View {
     @State private var progressBarOffset: CGSize = .zero
     @State private var editingTextID: UUID?
     @FocusState private var inlineTextFocused: Bool
+    /// Smart guides the current move or resize snapped to (source-normalised).
+    @State private var snapGuides: [SnapGuide] = []
 
     var body: some View {
         GeometryReader { proxy in
@@ -53,26 +55,33 @@ struct ImageWorkspaceView: View {
 
                 canvasBorder(in: imageRect)
 
-                if !session.baseUnlocked {
-                    Image(nsImage: workingImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: imageRect.width, height: imageRect.height)
-                        .clipShape(
-                            RoundedRectangle(
-                                cornerRadius: imageCornerRadius(for: imageRect),
-                                style: .continuous
+                // The document's own pixels, composited as one group so blend modes
+                // mix with the layers beneath them — as in the export — and never with
+                // the canvas backdrop around them.
+                ZStack {
+                    if !session.baseUnlocked {
+                        Image(nsImage: workingImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: imageRect.width, height: imageRect.height)
+                            .clipShape(
+                                RoundedRectangle(
+                                    cornerRadius: imageCornerRadius(for: imageRect),
+                                    style: .continuous
+                                )
                             )
-                        )
-                        .scaleEffect(
-                            x: rotatePreviewActive && session.rotationFlipHorizontal ? -1 : 1,
-                            y: rotatePreviewActive && session.rotationFlipVertical ? -1 : 1
-                        )
-                        .rotationEffect(rotatePreviewActive ? .degrees(session.rotationDraft) : .zero)
-                        .position(x: imageRect.midX, y: imageRect.midY)
-                }
+                            .scaleEffect(
+                                x: rotatePreviewActive && session.rotationFlipHorizontal ? -1 : 1,
+                                y: rotatePreviewActive && session.rotationFlipVertical ? -1 : 1
+                            )
+                            .rotationEffect(rotatePreviewActive ? .degrees(session.rotationDraft) : .zero)
+                            .position(x: imageRect.midX, y: imageRect.midY)
+                    }
 
-                stackedContent(in: imageRect)
+                    stackedContent(in: imageRect)
+                }
+                .frame(width: bounds.width, height: bounds.height)
+                .documentCompositing(blendsInSRGB: documentBlendsInSRGB)
                 if !session.imageLayers.isEmpty || session.baseUnlocked {
                     outOfCanvasDim(in: imageRect, canvas: bounds)
                 }
@@ -80,6 +89,7 @@ struct ImageWorkspaceView: View {
                 gridOverlay(in: imageRect, canvas: bounds)
                 imageSelection(in: imageRect)
                 draftDrawing(in: imageRect)
+                snapGuidesOverlay(in: imageRect)
 
                 if appModel.activeTool == .crop,
                    let displayedCrop = displayedCropRect(session.draftCropRect ?? session.cropRect) {
@@ -229,6 +239,13 @@ struct ImageWorkspaceView: View {
                         }
                         return false
                     },
+                    onArrow: { dx, dy, shift in
+                        // Nudge the selected item by one source pixel, or ten with Shift.
+                        guard appModel.activeTool == .view || appModel.activeTool == .select,
+                              !session.isEditingMask, editingTextID == nil else { return false }
+                        let step: CGFloat = shift ? 10 : 1
+                        return session.nudgeSelection(byPixels: CGSize(width: CGFloat(dx) * step, height: CGFloat(dy) * step))
+                    },
                     onKey: { chars in
                         guard session.isEditingMask else { return false }
                         switch chars.lowercased() {
@@ -251,6 +268,13 @@ struct ImageWorkspaceView: View {
                 .frame(width: 0, height: 0)
             )
         }
+    }
+
+    /// Whether exports composite this document in an sRGB-sized space (sRGB or an
+    /// untagged image) rather than a wide gamut such as Display P3.
+    private var documentBlendsInSRGB: Bool {
+        let source = session.workingSourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        return !PlatformRender.renderColorSpace(for: source).isWideGamutRGB
     }
 
     @ViewBuilder
@@ -589,6 +613,7 @@ struct ImageWorkspaceView: View {
                 .scaleEffect(x: layer.flipH ? -1 : 1, y: layer.flipV ? -1 : 1)
                 .rotationEffect(.degrees(layer.rotation))
                 .position(x: rect.midX, y: rect.midY)
+                .blendMode(layer.blendMode.swiftUI)
                 .allowsHitTesting(false)
 
             if session.selectedLayerID == layer.id {
@@ -693,7 +718,7 @@ struct ImageWorkspaceView: View {
            let layer = session.maskEditLayer, let mask = layer.mask,
            let displayedFrame = displayedAnnotationFrame(layer.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
-            let scale = rect.width / max(mask.size.width, 1)
+            let scale = rect.width / max(mask.bitmapPixelSize.width, 1)
             let w = max(session.maskBrushSize * scale, 4)
             let h = max(w * session.maskBrushRoundness, 4)
             // Blue = reveal, red = hide, so the two modes are easy to tell apart.
@@ -745,10 +770,11 @@ struct ImageWorkspaceView: View {
     private func annotationView(_ annotation: Annotation, in imageRect: CGRect) -> some View {
         if annotation.isVisible, let displayedFrame = displayedAnnotationFrame(annotation.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
+            let scale = sourcePixelScale(in: imageRect)
 
             if editingTextID != annotation.id {
-                let m = drawableMargin(annotation)
-                annotationContent(annotation)
+                let m = drawableMargin(annotation, scale: scale)
+                annotationContent(annotation, scale: scale)
                     .frame(width: rect.width + 2 * m, height: rect.height + 2 * m)
                     .position(x: rect.midX, y: rect.midY)
                     .blendMode(annotation.blendMode.swiftUI)
@@ -756,7 +782,7 @@ struct ImageWorkspaceView: View {
             }
 
             if session.selectedAnnotationID == annotation.id {
-                selectionOverlay(for: rect, annotation: annotation)
+                selectionOverlay(for: rect, annotation: annotation, scale: scale)
             }
         }
     }
@@ -768,7 +794,7 @@ struct ImageWorkspaceView: View {
            let displayedFrame = displayedAnnotationFrame(annotation.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
             TextEditor(text: inlineTextBinding(id))
-                .font(annotationFont(annotation))
+                .font(Font(AnnotationTextRenderer.font(for: annotation, scale: sourcePixelScale(in: imageRect))))
                 .foregroundStyle(Color(nsColor: annotation.strokeColor))
                 .multilineTextAlignment(textAlignment(annotation.textAlignment))
                 .scrollContentBackground(.hidden)
@@ -822,38 +848,55 @@ struct ImageWorkspaceView: View {
         )
     }
 
+    /// Screen points per source pixel for the displayed image. Stroke widths,
+    /// radii, dashes and font sizes are source pixels; drawing them at this scale
+    /// keeps the canvas identical to the exported file at every zoom.
+    private func sourcePixelScale(in imageRect: CGRect) -> CGFloat {
+        imageRect.width / max(session.pixelSize.width * session.cropRect.width, 1)
+    }
+
     @ViewBuilder
-    private func annotationContent(_ annotation: Annotation) -> some View {
+    private func annotationContent(_ annotation: Annotation, scale: CGFloat) -> some View {
         switch annotation.kind {
         case .text(let value):
-            Text(value)
-                .font(annotationFont(annotation))
-                .foregroundStyle(Color(nsColor: annotation.strokeColor))
-                .multilineTextAlignment(textAlignment(annotation.textAlignment))
-                .lineSpacing(max(0, annotation.fontSize * session.zoom * 0.72 * (annotation.lineHeight - 1)))
-                .frame(
-                    maxWidth: .infinity,
-                    maxHeight: .infinity,
-                    alignment: annotation.textAlignment.swiftUIAlignment
-                )
+            // The exporter's AppKit layout, drawn into the canvas — not SwiftUI
+            // `Text`, whose line height can't match the export.
+            Canvas { context, size in
+                context.withCGContext { cgContext in
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: cgContext, flipped: true)
+                    AnnotationTextRenderer.draw(
+                        value,
+                        annotation: annotation,
+                        in: CGRect(origin: .zero, size: size),
+                        scale: scale
+                    )
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(Text(value))
 
         case .rectangle, .ellipse, .line, .arrow, .freehand:
             // The Canvas is enlarged by a margin on all sides so a wide, outset,
             // or round-capped stroke isn't clipped at the shape's frame edge.
-            let margin = drawableMargin(annotation)
+            let margin = drawableMargin(annotation, scale: scale)
             Canvas { context, size in
                 context.translateBy(x: margin, y: margin)
                 let inner = CGSize(width: max(0, size.width - 2 * margin),
                                    height: max(0, size.height - 2 * margin))
-                drawAnnotation(annotation, context: &context, size: inner)
+                drawAnnotation(annotation, context: &context, size: inner, scale: scale)
             }
         }
     }
 
     /// Extra room around a shape's canvas so its stroke (up to ~1× line width
-    /// beyond the edge with outset alignment + round caps) is never clipped.
-    private func drawableMargin(_ annotation: Annotation) -> CGFloat {
-        annotation.isText ? 0 : annotation.lineWidth * 1.5 + 2
+    /// beyond the edge with outset alignment + round caps, or an arrow head) is
+    /// never clipped.
+    private func drawableMargin(_ annotation: Annotation, scale: CGFloat) -> CGFloat {
+        guard !annotation.isText else { return 0 }
+        let lineWidth = annotation.lineWidth * scale
+        return max(lineWidth * 1.5, ArrowGeometry.headLength(lineWidth: lineWidth, scale: scale)) + 2
     }
 
     @ViewBuilder
@@ -861,8 +904,9 @@ struct ImageWorkspaceView: View {
         if let draftAnnotation,
            let displayedFrame = displayedAnnotationFrame(draftAnnotation.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
-            let m = drawableMargin(draftAnnotation)
-            annotationContent(draftAnnotation)
+            let scale = sourcePixelScale(in: imageRect)
+            let m = drawableMargin(draftAnnotation, scale: scale)
+            annotationContent(draftAnnotation, scale: scale)
                 .frame(width: rect.width + 2 * m, height: rect.height + 2 * m)
                 .position(x: rect.midX, y: rect.midY)
                 .opacity(0.82)
@@ -873,7 +917,7 @@ struct ImageWorkspaceView: View {
             .stroke(
                 Color(nsColor: session.drawingStrokeColor).opacity(session.drawingOpacity),
                 style: StrokeStyle(
-                    lineWidth: session.drawingLineWidth,
+                    lineWidth: session.drawingLineWidth * sourcePixelScale(in: imageRect),
                     lineCap: .round,
                     lineJoin: .round
                 )
@@ -882,7 +926,7 @@ struct ImageWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func selectionOverlay(for rect: CGRect, annotation: Annotation? = nil) -> some View {
+    private func selectionOverlay(for rect: CGRect, annotation: Annotation? = nil, scale: CGFloat = 1) -> some View {
         Rectangle()
             .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
             .frame(width: rect.width, height: rect.height)
@@ -898,7 +942,7 @@ struct ImageWorkspaceView: View {
 
         // Corner-radius handle for rectangles: a small dot inset from the corner.
         if let annotation, annotation.isRectangle {
-            let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius)
+            let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius * scale)
             Circle()
                 .fill(Color.white)
                 .frame(width: 11, height: 11)
@@ -1003,6 +1047,7 @@ struct ImageWorkspaceView: View {
                     break
                 }
                 dragMode = nil
+                snapGuides = []
                 draftAnnotation = nil
                 draftFreehandPoints = []
                 lastMaskPoint = nil
@@ -1169,40 +1214,68 @@ struct ImageWorkspaceView: View {
             break
 
         case .moveAnnotation(let id, let start):
+            guard value.translation != .zero,
+                  let annotation = session.annotations.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateAnnotation(id: id) { annotation in
-                annotation.frame = session.gridSnapped(movedRect(start, by: delta))
-            }
+            let moved = movedRect(start, by: delta)
+            var probe = annotation
+            probe.frame = moved
+            let frame = landingFrame(forMoving: moved, bounds: visualBounds(of: probe), id: id, imageRect: imageRect)
+            session.updateAnnotation(id: id, .live) { $0.frame = frame }
 
         case .resizeAnnotation(let id, let corner, let start):
+            guard value.translation != .zero,
+                  let annotation = session.annotations.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateAnnotation(id: id) { annotation in
-                annotation.frame = session.gridSnapped(resizedRect(start, handle: corner.boxHandle, delta: delta), keepSize: false)
-            }
+            // Shapes resize freely; Shift keeps their proportions.
+            let frame = resizedFrame(
+                start, corner: corner, delta: delta,
+                keepsAspect: NSEvent.modifierFlags.contains(.shift),
+                id: id,
+                snaps: annotation.drawingMode != .freehand,
+                imageRect: imageRect
+            )
+            session.updateAnnotation(id: id, .live) { $0.frame = frame }
 
         case .cornerRadius(let id, let rect):
-            // Drag diagonally inward from the top-left corner to grow the radius.
+            // Drag diagonally inward from the top-left corner to grow the radius
+            // (measured on screen, stored in source pixels). A click leaves it alone.
+            guard value.translation != .zero else { return }
             let maxD = min(rect.width, rect.height) / 2
             let newRadius = min(max(min(value.location.x - rect.minX, value.location.y - rect.minY), 0), maxD)
-            session.updateAnnotation(id: id) { $0.cornerRadius = newRadius; $0.cornerRadii = nil }
+            let radius = newRadius / max(sourcePixelScale(in: imageRect), 0.0001)
+            session.updateAnnotation(id: id, .live) { $0.cornerRadius = radius; $0.cornerRadii = nil }
 
         case .moveLayer(let id, let start):
+            guard value.translation != .zero,
+                  let layer = session.imageLayers.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateImageLayer(id: id) { layer in
-                layer.frame = session.gridSnapped(movedRect(start, by: delta))
-            }
+            let moved = movedRect(start, by: delta)
+            var probe = layer
+            probe.frame = moved
+            let frame = landingFrame(forMoving: moved, bounds: visualBounds(of: probe), id: id, imageRect: imageRect)
+            session.updateImageLayer(id: id, .live) { $0.frame = frame }
 
         case .resizeLayer(let id, let corner, let start):
+            guard value.translation != .zero,
+                  let layer = session.imageLayers.first(where: { $0.id == id }) else { return }
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
-            session.updateImageLayer(id: id) { layer in
-                layer.frame = resizedRect(start, handle: corner.boxHandle, delta: delta)
-            }
+            // Photos keep their proportions; Shift frees them. A rotated layer's
+            // frame edges aren't what's on screen, so it doesn't snap.
+            let frame = resizedFrame(
+                start, corner: corner, delta: delta,
+                keepsAspect: !NSEvent.modifierFlags.contains(.shift),
+                id: id,
+                snaps: layer.rotation.truncatingRemainder(dividingBy: 360) == 0,
+                imageRect: imageRect
+            )
+            session.updateImageLayer(id: id, .live) { $0.frame = frame }
 
         case .rotateLayer(let id, let center, let startAngle, let startRotation):
             let angle = atan2(value.location.y - center.y, value.location.x - center.x)
             var degrees = startRotation + Double((angle - startAngle) * 180 / .pi)
             if NSEvent.modifierFlags.contains(.shift) { degrees = (degrees / 15).rounded() * 15 }
-            session.updateImageLayer(id: id) { $0.rotation = degrees }
+            session.updateImageLayer(id: id, .live) { $0.rotation = degrees }
 
         case .moveSelection(let start):
             let delta = normalizedDisplayTranslation(value.translation, imageRect: imageRect)
@@ -1469,6 +1542,7 @@ struct ImageWorkspaceView: View {
                 cropRect: session.cropRect
             ),
             strokeColor: library.foreground,
+            fontSize: session.defaultTextFontSize,
             z: session.nextStackZ
         )
         session.annotations.append(annotation)
@@ -1540,22 +1614,28 @@ struct ImageWorkspaceView: View {
         }
     }
 
-    private func hitAnnotation(at point: CGPoint, imageRect: CGRect) -> Annotation? {
-        session.annotations.reversed().first { annotation in
-            guard let displayed = displayedAnnotationFrame(annotation.frame) else { return false }
-            return GeometryMapper.viewRect(from: displayed, in: imageRect)
-                .insetBy(dx: -6, dy: -6)
-                .contains(point)
-        }
-    }
-
-    private func hitLayer(at point: CGPoint, imageRect: CGRect) -> ImageLayer? {
-        session.imageLayers.reversed().first { layer in layerContains(layer, at: point, imageRect: imageRect) }
-    }
-
     private func annotationContains(_ annotation: Annotation, at point: CGPoint, imageRect: CGRect) -> Bool {
         guard annotation.isVisible, let displayed = displayedAnnotationFrame(annotation.frame) else { return false }
-        return GeometryMapper.viewRect(from: displayed, in: imageRect).insetBy(dx: -6, dy: -6).contains(point)
+        let rect = GeometryMapper.viewRect(from: displayed, in: imageRect)
+        func viewPoint(_ local: CGPoint) -> CGPoint {
+            CGPoint(x: rect.minX + local.x * rect.width, y: rect.minY + local.y * rect.height)
+        }
+        let stroke: [CGPoint]?
+        switch annotation.kind {
+        case .line(let start, let end), .arrow(let start, let end):
+            stroke = [viewPoint(start), viewPoint(end)]
+        case .freehand(let points):
+            stroke = points.map(viewPoint)
+        case .rectangle, .ellipse, .text:
+            stroke = nil
+        }
+        guard let stroke else {
+            return rect.insetBy(dx: -6, dy: -6).contains(point)
+        }
+        // Thin marks select near their stroke, not anywhere in their (often
+        // canvas-sized) bounding box.
+        let tolerance = annotation.lineWidth * sourcePixelScale(in: imageRect) / 2 + 6
+        return StrokeHitTest.distance(from: point, toPolyline: stroke) <= tolerance
     }
 
     private func layerContains(_ layer: ImageLayer, at point: CGPoint, imageRect: CGRect) -> Bool {
@@ -1633,16 +1713,11 @@ struct ImageWorkspaceView: View {
               annotation.isRectangle,
               let displayed = displayedAnnotationFrame(annotation.frame) else { return nil }
         let rect = GeometryMapper.viewRect(from: displayed, in: imageRect)
-        let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius)
+        let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius * sourcePixelScale(in: imageRect))
         if hypot(dot.x - point.x, dot.y - point.y) <= 11 {
             return .cornerRadius(id: id, rect: rect)
         }
         return nil
-    }
-
-    private func layerMoveMode(at point: CGPoint, imageRect: CGRect) -> DragMode? {
-        guard let layer = hitLayer(at: point, imageRect: imageRect) else { return nil }
-        return layerMoveModeFor(layer)
     }
 
     /// Start moving a specific image layer; Option-drag duplicates it.
@@ -1669,6 +1744,171 @@ struct ImageWorkspaceView: View {
         session.selectedAnnotationID = annotation.id
         session.selectedLayerID = nil
         return .moveAnnotation(id: annotation.id, start: annotation.frame)
+    }
+
+    // MARK: - Smart guides
+
+    /// Pull distance for smart guides, in screen points at any zoom.
+    private static let snapPull: CGFloat = 8
+
+    /// Snapping for a drag of `movingID`: the visible canvas and every other
+    /// visible item, reaching `snapPull` points on screen.
+    private func smartGuides(excluding movingID: UUID, imageRect: CGRect) -> SmartGuides {
+        var targets = [session.cropRect]
+        for layer in session.imageLayers where layer.id != movingID && session.isLayerEffectivelyVisible(layer) {
+            targets.append(visualBounds(of: layer))
+        }
+        for annotation in session.annotations where annotation.id != movingID && annotation.isVisible {
+            targets.append(visualBounds(of: annotation))
+        }
+        let crop = session.cropRect
+        return SmartGuides(
+            targets: targets,
+            threshold: CGSize(
+                width: Self.snapPull / max(imageRect.width, 1) * crop.width,
+                height: Self.snapPull / max(imageRect.height, 1) * crop.height
+            )
+        )
+    }
+
+    /// What an item covers on the canvas, in source-normalised space: a rotated
+    /// layer's upright bounding box, a freehand stroke's own bounds (its frame
+    /// spans the whole canvas), otherwise the frame.
+    private func visualBounds(of layer: ImageLayer) -> CGRect {
+        guard layer.rotation.truncatingRemainder(dividingBy: 360) != 0 else { return layer.frame }
+        // Rotate in pixels: normalised x and y have different units.
+        let px = session.pixelSize
+        let width = layer.frame.width * px.width, height = layer.frame.height * px.height
+        let radians = CGFloat(layer.rotation) * .pi / 180
+        let boundsWidth = abs(width * cos(radians)) + abs(height * sin(radians))
+        let boundsHeight = abs(width * sin(radians)) + abs(height * cos(radians))
+        let w = boundsWidth / max(px.width, 1), h = boundsHeight / max(px.height, 1)
+        return CGRect(x: layer.frame.midX - w / 2, y: layer.frame.midY - h / 2, width: w, height: h)
+    }
+
+    private func visualBounds(of annotation: Annotation) -> CGRect {
+        guard case .freehand(let points) = annotation.kind, !points.isEmpty else { return annotation.frame }
+        let xs = points.map { annotation.frame.minX + $0.x * annotation.frame.width }
+        let ys = points.map { annotation.frame.minY + $0.y * annotation.frame.height }
+        let minX = xs.min() ?? 0, minY = ys.min() ?? 0
+        return CGRect(x: minX, y: minY, width: (xs.max() ?? minX) - minX, height: (ys.max() ?? minY) - minY)
+    }
+
+    /// Where a moved item lands: on the grid when grid snapping is on, otherwise
+    /// on smart guides (hold Control to place it freely). `bounds` is what the
+    /// item covers at `frame`; the snap offset from it is applied to `frame`.
+    private func landingFrame(forMoving frame: CGRect, bounds: CGRect, id: UUID, imageRect: CGRect) -> CGRect {
+        if session.snapToGrid {
+            snapGuides = []
+            return session.gridSnapped(frame)
+        }
+        guard !NSEvent.modifierFlags.contains(.control) else {
+            snapGuides = []
+            return frame
+        }
+        let snap = smartGuides(excluding: id, imageRect: imageRect).snapMove(bounds)
+        snapGuides = snap.guides
+        return movedRect(frame, by: snap.offset)
+    }
+
+    /// A corner resize from `start`: proportional (uniform scale about the opposite
+    /// corner) or free, snapped to the grid or to smart guides.
+    private func resizedFrame(
+        _ start: CGRect,
+        corner: AnnotationCorner,
+        delta: CGSize,
+        keepsAspect: Bool,
+        id: UUID,
+        snaps: Bool,
+        imageRect: CGRect
+    ) -> CGRect {
+        let usesGrid = session.snapToGrid
+        let usesGuides = snaps && !usesGrid && !NSEvent.modifierFlags.contains(.control)
+        let (sx, sy) = corner.direction
+        let anchor = CGPoint(x: sx > 0 ? start.minX : start.maxX, y: sy > 0 ? start.minY : start.maxY)
+
+        if keepsAspect, start.width > 0, start.height > 0 {
+            let dragged = CGPoint(
+                x: (sx > 0 ? start.maxX : start.minX) + delta.width,
+                y: (sy > 0 ? start.maxY : start.minY) + delta.height
+            )
+            var factor = max((dragged.x - anchor.x) * sx / start.width, (dragged.y - anchor.y) * sy / start.height)
+            snapGuides = []
+            if usesGuides {
+                let snap = smartGuides(excluding: id, imageRect: imageRect)
+                    .snapScale(start: start, anchor: anchor, sx: sx, sy: sy, proposed: factor)
+                factor = snap.factor
+                snapGuides = snap.guides
+            }
+            // Keep it on the canvas and at least a sliver wide.
+            let roomX = (sx > 0 ? 1 - anchor.x : anchor.x) / start.width
+            let roomY = (sy > 0 ? 1 - anchor.y : anchor.y) / start.height
+            factor = max(min(factor, roomX, roomY), 0.002 / min(start.width, start.height))
+            let width = start.width * factor, height = start.height * factor
+            return CGRect(
+                x: sx > 0 ? anchor.x : anchor.x - width,
+                y: sy > 0 ? anchor.y : anchor.y - height,
+                width: width,
+                height: height
+            )
+        }
+
+        let frame = resizedRect(start, handle: corner.boxHandle, delta: delta)
+        if usesGrid {
+            snapGuides = []
+            return session.gridSnapped(frame, keepSize: false)
+        }
+        guard usesGuides else {
+            snapGuides = []
+            return frame
+        }
+        // Snap the dragged edges — whichever side isn't the anchor, even after the
+        // drag crosses over it.
+        let dragsMaxX = abs(frame.minX - anchor.x) < abs(frame.maxX - anchor.x)
+        let dragsMaxY = abs(frame.minY - anchor.y) < abs(frame.maxY - anchor.y)
+        let snap = smartGuides(excluding: id, imageRect: imageRect).snapEdges(
+            x: dragsMaxX ? frame.maxX : frame.minX,
+            y: dragsMaxY ? frame.maxY : frame.minY,
+            frame: frame
+        )
+        snapGuides = snap.guides
+        let edgeX = snap.x ?? (dragsMaxX ? frame.maxX : frame.minX)
+        let edgeY = snap.y ?? (dragsMaxY ? frame.maxY : frame.minY)
+        let fixedX = dragsMaxX ? frame.minX : frame.maxX
+        let fixedY = dragsMaxY ? frame.minY : frame.maxY
+        return GeometryMapper.clampedNormalizedRect(
+            CGRect(x: min(fixedX, edgeX), y: min(fixedY, edgeY), width: abs(edgeX - fixedX), height: abs(edgeY - fixedY)),
+            minimumSize: 0.002
+        )
+    }
+
+    /// The lines the current drag snapped to, drawn across the canvas.
+    @ViewBuilder
+    private func snapGuidesOverlay(in imageRect: CGRect) -> some View {
+        if !snapGuides.isEmpty {
+            let crop = session.cropRect
+            Canvas { context, _ in
+                var path = Path()
+                for guide in snapGuides {
+                    switch guide.axis {
+                    case .vertical:
+                        let x = imageRect.minX + (guide.position - crop.minX) / crop.width * imageRect.width
+                        let top = imageRect.minY + (guide.span.lowerBound - crop.minY) / crop.height * imageRect.height
+                        let bottom = imageRect.minY + (guide.span.upperBound - crop.minY) / crop.height * imageRect.height
+                        path.move(to: CGPoint(x: x, y: top))
+                        path.addLine(to: CGPoint(x: x, y: bottom))
+                    case .horizontal:
+                        let y = imageRect.minY + (guide.position - crop.minY) / crop.height * imageRect.height
+                        let left = imageRect.minX + (guide.span.lowerBound - crop.minX) / crop.width * imageRect.width
+                        let right = imageRect.minX + (guide.span.upperBound - crop.minX) / crop.width * imageRect.width
+                        path.move(to: CGPoint(x: left, y: y))
+                        path.addLine(to: CGPoint(x: right, y: y))
+                    }
+                }
+                context.stroke(path, with: .color(Color(nsColor: .systemPink)), lineWidth: 1)
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private func displayedAnnotationFrame(_ sourceFrame: CGRect) -> CGRect? {
@@ -1900,22 +2140,6 @@ struct ImageWorkspaceView: View {
         ]
     }
 
-    private func annotationFont(_ annotation: Annotation) -> Font {
-        let displayedSize = max(8, annotation.fontSize * session.zoom * 0.72)
-        if annotation.fontFamily.isEmpty {
-            return .system(size: displayedSize, weight: annotation.fontWeight.swiftUIWeight)
-        }
-        if let weightedFont = NSFontManager.shared.font(
-            withFamily: annotation.fontFamily,
-            traits: [],
-            weight: annotation.fontWeight.fontManagerWeight,
-            size: displayedSize
-        ) {
-            return Font(weightedFont)
-        }
-        return .custom(annotation.fontFamily, size: displayedSize).weight(annotation.fontWeight.swiftUIWeight)
-    }
-
     private func textAlignment(_ alignment: AnnotationTextAlignment) -> TextAlignment {
         switch alignment {
         case .leading: .leading
@@ -1933,18 +2157,19 @@ struct ImageWorkspaceView: View {
     private func drawAnnotation(
         _ annotation: Annotation,
         context: inout GraphicsContext,
-        size: CGSize
+        size: CGSize,
+        scale: CGFloat
     ) {
         let stroke = GraphicsContext.Shading.color(Color(nsColor: annotation.strokeColor))
-        let dash = annotation.effectiveDash(lineWidth: annotation.lineWidth)
+        let lw = annotation.lineWidth * scale
+        let dash = annotation.effectiveDash(lineWidth: lw, scale: scale)
         let style = StrokeStyle(
-            lineWidth: annotation.lineWidth,
+            lineWidth: lw,
             lineCap: .round,
             lineJoin: .round,
             dash: dash,
-            dashPhase: annotation.dashOffset
+            dashPhase: annotation.dashOffset * scale
         )
-        let lw = annotation.lineWidth
         let baseRect = CGRect(origin: .zero, size: size)
         let strokeRect = baseRect.insetBy(
             dx: -annotation.strokeAlignment.edgeShift * lw,
@@ -1955,7 +2180,7 @@ struct ImageWorkspaceView: View {
         case .rectangle:
             let fillPath: Path
             let strokePath: Path
-            if let radii = annotation.cornerRadii, radii.count == 4 {
+            if let radii = annotation.cornerRadii?.map({ $0 * scale }), radii.count == 4 {
                 let shift = annotation.strokeAlignment.edgeShift * lw
                 fillPath = Path(GeometryMapper.roundedRectPath(
                     baseRect, topLeft: radii[0], topRight: radii[1], bottomRight: radii[2], bottomLeft: radii[3]
@@ -1966,7 +2191,7 @@ struct ImageWorkspaceView: View {
                     bottomRight: max(0, radii[2] + shift), bottomLeft: max(0, radii[3] + shift)
                 ))
             } else {
-                let radius = annotation.cornerRadius
+                let radius = annotation.cornerRadius * scale
                 fillPath = roundedRectPath(baseRect, radius: radius)
                 strokePath = roundedRectPath(strokeRect, radius: max(0, radius + annotation.strokeAlignment.edgeShift * lw))
             }
@@ -1997,7 +2222,8 @@ struct ImageWorkspaceView: View {
                 to: localPoint(end, size: size),
                 context: &context,
                 stroke: stroke,
-                style: style
+                style: style,
+                scale: scale
             )
 
         case .freehand(let points):
@@ -2032,7 +2258,8 @@ struct ImageWorkspaceView: View {
         to end: CGPoint,
         context: inout GraphicsContext,
         stroke: GraphicsContext.Shading,
-        style: StrokeStyle
+        style: StrokeStyle,
+        scale: CGFloat
     ) {
         var shaft = Path()
         shaft.move(to: start)
@@ -2040,8 +2267,8 @@ struct ImageWorkspaceView: View {
         context.stroke(shaft, with: stroke, style: style)
 
         let angle = atan2(end.y - start.y, end.x - start.x)
-        let headLength = max(10, style.lineWidth * 4)
-        let spread: CGFloat = .pi / 7
+        let headLength = ArrowGeometry.headLength(lineWidth: style.lineWidth, scale: scale)
+        let spread = ArrowGeometry.spread
         let left = CGPoint(
             x: end.x - cos(angle - spread) * headLength,
             y: end.y - sin(angle - spread) * headLength
@@ -2143,6 +2370,16 @@ struct ImageWorkspaceView: View {
             case .topRight: .topRight
             case .bottomLeft: .bottomLeft
             case .bottomRight: .bottomRight
+            }
+        }
+
+        /// Which way this corner lies from the opposite one (x right, y down: ±1).
+        var direction: (CGFloat, CGFloat) {
+            switch self {
+            case .topLeft: (-1, -1)
+            case .topRight: (1, -1)
+            case .bottomLeft: (-1, 1)
+            case .bottomRight: (1, 1)
             }
         }
     }
@@ -2363,6 +2600,25 @@ private struct DockablePanelsLayer: View {
             if fits && !PanelPlacement.overlaps(frame, any: others) { continue }
             let slot = PanelPlacement.openingSlot(panelSize: size, dock: dock, openFrames: others)
             panelDock.setPosition(id, to: CGSize(width: slot.x, height: slot.y), in: dock)
+        }
+    }
+}
+
+private extension View {
+    /// Composite the document's base and layers as one group, so layer blend modes
+    /// and opacity mix with the layers beneath them and never with the canvas
+    /// backdrop — and in the same colour space the export uses.
+    @ViewBuilder
+    func documentCompositing(blendsInSRGB: Bool) -> some View {
+        if blendsInSRGB {
+            // Flattened offscreen in sRGB, where blending uses the export's maths.
+            // (A plain compositing group blends in the display's space: Display P3
+            // on most Macs, which turns an sRGB green × blue Multiply navy, not black.)
+            drawingGroup(colorMode: .nonLinear)
+        } else {
+            // A wide-gamut document keeps its gamut on screen; it then blends in the
+            // display's space, which is the export's (P3) on a P3 display.
+            compositingGroup()
         }
     }
 }

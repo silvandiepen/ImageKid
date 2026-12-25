@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ImageKidCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -89,9 +90,25 @@ final class AppModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
     private var didApplyScreenshotScenario = false
+    /// Re-publishes each open document's undo position and saved state. Edits
+    /// publish on the document, not here, so without this the Edit menu's Undo and
+    /// Redo (which observe the app model) and the Files panel's "Unsaved changes"
+    /// kept showing the state from before the edit — and ⌘Z did nothing.
+    private var documentStateObservation: AnyCancellable?
 
     init() {
         isWorkspaceSidebarCollapsed = UserDefaults.standard.bool(forKey: "workspaceSidebarCollapsed")
+        documentStateObservation = $items
+            .map { items in
+                Publishers.MergeMany(items.compactMap { item -> AnyPublisher<Void, Never>? in
+                    guard case .image(let session) = item.media else { return nil }
+                    return session.$historyIndex.dropFirst().removeDuplicates().map { _ in () }
+                        .merge(with: session.$isDirty.dropFirst().removeDuplicates().map { _ in () })
+                        .eraseToAnyPublisher()
+                })
+            }
+            .switchToLatest()
+            .sink { [weak self] in self?.objectWillChange.send() }
     }
 
     var media: MediaItem? {
@@ -208,8 +225,8 @@ final class AppModel: ObservableObject {
                 ImageLayer(name: background.label, image: colorImage, frame: CGRect(x: 0, y: 0, width: 1, height: 1))
             )
         }
-        session.isDirty = true
         session.seedHistory()
+        session.markUnsaved()
         let item = WorkspaceItem(media: .image(session))
         items.append(item)
         selectedItemID = item.id
@@ -322,7 +339,7 @@ final class AppModel: ObservableObject {
             let data = try document.encoded()
             try data.write(to: url, options: .atomic)
             session.documentURL = url
-            session.isDirty = false
+            session.markSaved()
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         } catch {
             errorMessage = "Could not save: \(error.localizedDescription)"
@@ -610,6 +627,17 @@ final class AppModel: ObservableObject {
         imageSession?.selectedAnnotationID != nil
     }
 
+    /// A layer or an annotation is selected — what Duplicate and Arrange act on.
+    var hasSelectedStackItem: Bool {
+        guard let session = imageSession else { return false }
+        return session.selectedLayerID != nil || session.selectedAnnotationID != nil
+    }
+
+    private var selectedStackItemID: UUID? {
+        guard let session = imageSession else { return nil }
+        return session.selectedLayerID ?? session.selectedAnnotationID
+    }
+
     /// Add another open file's image into `session` as a new placed layer.
     @discardableResult
     func addDraggedImageAsLayer(_ idString: String, into session: ImageSession) -> Bool {
@@ -619,19 +647,25 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    func duplicateSelectedAnnotation() {
-        guard let session = imageSession, let id = session.selectedAnnotationID else { return }
-        session.duplicateAnnotation(id: id)
+    func duplicateSelection() {
+        guard let session = imageSession else { return }
+        if let id = session.selectedLayerID {
+            session.duplicateImageLayer(id: id)
+        } else if let id = session.selectedAnnotationID {
+            session.duplicateAnnotation(id: id)
+        }
     }
 
-    func moveSelectedAnnotation(toFront: Bool) {
-        guard let session = imageSession, let id = session.selectedAnnotationID else { return }
-        session.moveAnnotation(id: id, toFront: toFront)
+    /// Arrange ▸ Bring to Front / Send to Back, in the shared layer stack.
+    func moveSelection(toFront: Bool) {
+        guard let session = imageSession, let id = selectedStackItemID else { return }
+        session.moveStackItemToEnd(id, front: toFront)
     }
 
-    func moveSelectedAnnotation(forward: Bool) {
-        guard let session = imageSession, let id = session.selectedAnnotationID else { return }
-        session.moveAnnotation(id: id, forward: forward)
+    /// Arrange ▸ Bring Forward / Send Backward, one step in the shared layer stack.
+    func moveSelection(forward: Bool) {
+        guard let session = imageSession, let id = selectedStackItemID else { return }
+        session.moveStackItem(id, up: forward)
     }
 
     func selectAllImage() {
@@ -811,15 +845,15 @@ final class AppModel: ObservableObject {
                     operationProgress?.detail = "Putting the picture back together"
                     image = ImageUpscaleService.imageWithExactPixelSize(image, size: normalizedTargetSize)
                     if hasAnnotations {
-                        image = ImageRenderer.drawAnnotationsOnImage(
-                            image,
+                        image = try ImageRenderer.drawUpperStack(
+                            on: image,
                             session: session,
                             targetSize: normalizedTargetSize
                         )
                     }
 
                     let resizedSession = ImageSession(sourceURL: sourceURL, sourceImage: image)
-                    resizedSession.isDirty = true
+                    resizedSession.markUnsaved()
                     if !replaceMedia(.image(resizedSession), for: itemID) {
                         errorMessage = "That image was closed before the resize finished."
                     }
@@ -870,13 +904,10 @@ final class AppModel: ObservableObject {
         }
         guard degrees != 0 || flipHorizontal || flipVertical else { return }
 
-        guard let rendered = ImageRenderer.render(session) else {
+        guard let flattened = ImageRenderer.render(session) else {
             errorMessage = "Couldn't render the image to rotate."
             return
         }
-        // render() bakes at the screen backing scale; normalize to the true pixel
-        // size so rotating doesn't silently inflate the image (e.g. 2× on Retina).
-        let flattened = ImageUpscaleService.imageWithExactPixelSize(rendered, size: session.effectivePixelSize)
         guard let rotated = ImageRotator.rotate(
             flattened,
             degrees: degrees,
@@ -890,7 +921,7 @@ final class AppModel: ObservableObject {
         }
 
         let rotatedSession = ImageSession(sourceURL: session.sourceURL, sourceImage: rotated)
-        rotatedSession.isDirty = true
+        rotatedSession.markUnsaved()
         if !replaceMedia(.image(rotatedSession), for: itemID) {
             errorMessage = "That image was closed before the rotation finished."
         }
@@ -904,18 +935,17 @@ final class AppModel: ObservableObject {
             errorMessage = "Open an image first."
             return
         }
-        guard let rendered = ImageRenderer.render(session) else {
+        guard let flattened = ImageRenderer.render(session) else {
             errorMessage = "Couldn't render the image."
             return
         }
-        let flattened = ImageUpscaleService.imageWithExactPixelSize(rendered, size: session.effectivePixelSize)
         let newSize = CGSize(width: max(1, width), height: max(1, height))
         guard let resized = CanvasResizer.place(flattened, onCanvas: newSize, anchor: anchor, fill: fill) else {
             errorMessage = "Canvas resize failed."
             return
         }
         let newSession = ImageSession(sourceURL: session.sourceURL, sourceImage: resized)
-        newSession.isDirty = true
+        newSession.markUnsaved()
         if !replaceMedia(.image(newSession), for: itemID) {
             errorMessage = "That image was closed before the canvas resize finished."
         }
@@ -996,16 +1026,19 @@ final class AppModel: ObservableObject {
                 )
                 let finalImage: NSImage
                 if let selectionRect {
-                    finalImage = Self.composite(
+                    guard let composited = ImageSelectionRenderer.composite(
                         editedImage,
                         into: payload.sourceImage,
                         normalizedRect: selectionRect
-                    ) ?? editedImage
+                    ) else {
+                        throw ImageRenderError.renderFailed
+                    }
+                    finalImage = composited
                 } else {
                     finalImage = editedImage
                 }
                 let editedSession = ImageSession(sourceURL: sourceURL, sourceImage: finalImage)
-                editedSession.isDirty = true
+                editedSession.markUnsaved()
                 if !replaceMedia(.image(editedSession), for: itemID) {
                     errorMessage = "That image was closed before Magic finished."
                 }
@@ -1094,11 +1127,11 @@ final class AppModel: ObservableObject {
 
                 image = ImageUpscaleService.imageWithExactPixelSize(image, size: targetSize)
                 if hasAnnotations {
-                    image = ImageRenderer.drawAnnotationsOnImage(image, session: session, targetSize: targetSize)
+                    image = try ImageRenderer.drawUpperStack(on: image, session: session, targetSize: targetSize)
                 }
 
                 let enhancedSession = ImageSession(sourceURL: sourceURL, sourceImage: image)
-                enhancedSession.isDirty = true
+                enhancedSession.markUnsaved()
                 if !replaceMedia(.image(enhancedSession), for: itemID) {
                     errorMessage = "That image was closed before Enhance finished."
                 }
@@ -1109,41 +1142,6 @@ final class AppModel: ObservableObject {
             isApplyingEnhance = false
             operationProgress = nil
         }
-    }
-
-    private static func composite(_ editedImage: NSImage, into baseImage: NSImage, normalizedRect: CGRect) -> NSImage? {
-        guard let baseCGImage = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return nil
-        }
-
-        let baseSize = CGSize(width: baseCGImage.width, height: baseCGImage.height)
-        let rect = GeometryMapper.clampedNormalizedRect(normalizedRect)
-        let targetRect = CGRect(
-            x: rect.minX * baseSize.width,
-            y: rect.minY * baseSize.height,
-            width: rect.width * baseSize.width,
-            height: rect.height * baseSize.height
-        ).integral
-
-        let result = NSImage(size: baseSize)
-        result.lockFocus()
-        defer { result.unlockFocus() }
-
-        NSGraphicsContext.current?.imageInterpolation = .high
-        baseImage.draw(
-            in: CGRect(origin: .zero, size: baseSize),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1
-        )
-        editedImage.draw(
-            in: targetRect,
-            from: CGRect(origin: .zero, size: editedImage.size),
-            operation: .sourceOver,
-            fraction: 1
-        )
-
-        return result
     }
 
     func exportImage(options: ImageExportOptions) {
@@ -1174,7 +1172,7 @@ final class AppModel: ObservableObject {
                         preferredName: suggestedExportName(for: session, format: options.format)
                     )
                     try ImageRenderer.write(session, to: url, options: options)
-                    session.isDirty = false
+                    session.markSaved()
                 }
                 if options.revealAfterExport {
                     NSWorkspace.shared.activateFileViewerSelecting([directory])
@@ -1194,7 +1192,7 @@ final class AppModel: ObservableObject {
 
         do {
             try ImageRenderer.write(session, to: url, options: options)
-            session.isDirty = false
+            session.markSaved()
             if options.revealAfterExport {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
@@ -1294,7 +1292,7 @@ final class AppModel: ObservableObject {
                     to: sourceURL,
                     options: ImageExportOptions(format: formats[index])
                 )
-                session.isDirty = false
+                session.markSaved()
             }
             activeTool = .view
         } catch {
@@ -1617,22 +1615,22 @@ struct AppCommands: Commands {
 
             Divider()
 
-            Button("Duplicate") { currentAppModel?.duplicateSelectedAnnotation() }
+            Button("Duplicate") { currentAppModel?.duplicateSelection() }
                 .keyboardShortcut("d", modifiers: .command)
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
 
-            Button("Bring to Front") { currentAppModel?.moveSelectedAnnotation(toFront: true) }
+            Button("Bring to Front") { currentAppModel?.moveSelection(toFront: true) }
                 .keyboardShortcut("]", modifiers: [.command, .shift])
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
-            Button("Bring Forward") { currentAppModel?.moveSelectedAnnotation(forward: true) }
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
+            Button("Bring Forward") { currentAppModel?.moveSelection(forward: true) }
                 .keyboardShortcut("]", modifiers: .command)
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
-            Button("Send Backward") { currentAppModel?.moveSelectedAnnotation(forward: false) }
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
+            Button("Send Backward") { currentAppModel?.moveSelection(forward: false) }
                 .keyboardShortcut("[", modifiers: .command)
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
-            Button("Send to Back") { currentAppModel?.moveSelectedAnnotation(toFront: false) }
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
+            Button("Send to Back") { currentAppModel?.moveSelection(toFront: false) }
                 .keyboardShortcut("[", modifiers: [.command, .shift])
-                .disabled(currentAppModel?.hasSelectedAnnotation != true)
+                .disabled(currentAppModel?.hasSelectedStackItem != true)
         }
 
         // Whole-image operations live under a dedicated "Image" menu.

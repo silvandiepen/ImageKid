@@ -53,7 +53,7 @@ public enum DocumentRenderer {
         sourceSize: CGSize,
         layers: [ImageLayer],
         annotations: [Annotation]
-    ) -> PlatformImage {
+    ) -> PlatformImage? {
         PlatformRender.image(size: targetSize) { ctx in
             let full = CGRect(origin: .zero, size: targetSize)
             ctx.interpolationQuality = .high
@@ -98,6 +98,7 @@ public enum DocumentRenderer {
 
         ctx.saveGState()
         ctx.setAlpha(CGFloat(layer.opacity))
+        ctx.setBlendMode(layer.blendMode.cg)
         if layer.rotation != 0 || layer.flipH || layer.flipV {
             ctx.translateBy(x: rect.midX, y: rect.midY)
             if layer.rotation != 0 {

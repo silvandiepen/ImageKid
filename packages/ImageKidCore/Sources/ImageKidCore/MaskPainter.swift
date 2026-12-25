@@ -10,11 +10,13 @@ public enum MaskPainter {
     public static func invert(_ mask: PlatformImage) -> PlatformImage {
         guard let cg = mask.cgImageForRendering else { return mask }
         let inverted = CIImage(cgImage: cg).applyingFilter("CIColorInvert")
-        return PlatformRender.image(from: inverted, size: mask.size) ?? mask
+        return PlatformRender.image(from: inverted, size: mask.bitmapPixelSize) ?? mask
     }
 
-    /// A fully-opaque (white) mask sized to the layer image — nothing hidden yet.
-    public static func fullMask(size: CGSize) -> PlatformImage {
+    /// A fully-opaque (white) mask of `size` pixels — nothing hidden yet. Pass the
+    /// layer image's `bitmapPixelSize` so the mask matches its resolution.
+    /// Nil only when the bitmap can't be allocated.
+    public static func fullMask(size: CGSize) -> PlatformImage? {
         PlatformRender.image(size: size) { ctx in
             ctx.setFillColor(PlatformColor.white.cgColor)
             ctx.fill(CGRect(origin: .zero, size: size))
@@ -53,12 +55,14 @@ public enum MaskPainter {
         angle: Double = 0
     ) -> PlatformImage {
         guard !points.isEmpty else { return mask }
-        let size = mask.size
+        // Paint in the mask's own pixels (not its point size, which is smaller
+        // for 144-DPI images), so painting never lowers the mask's resolution.
+        let size = mask.bitmapPixelSize
         let radius = max(diameter / 2, 1)
         let color = (reveal ? PlatformColor.white : PlatformColor.black).cgColor
 
         // 1) Draw the whole stroke as one solid shape in a clear buffer.
-        let strokeImage = PlatformRender.image(size: size) { ctx in
+        guard let strokeImage = PlatformRender.image(size: size, { ctx in
             let pts = points.map { CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height) }
             if pts.count == 1 {
                 ctx.setFillColor(color)
@@ -84,7 +88,7 @@ public enum MaskPainter {
                 ctx.setLineJoin(.round)
                 ctx.strokePath()
             }
-        }
+        }) else { return mask }
 
         // 2) Blur the whole stroke by softness (uniform soft edge, no buildup).
         let blurRadius = CGFloat(min(max(softness, 0), 1)) * radius
@@ -96,7 +100,7 @@ public enum MaskPainter {
             if let maskCG = mask.cgImageForRendering { ctx.draw(maskCG, in: rect) }
             ctx.setAlpha(CGFloat(min(max(opacity, 0), 1)))
             if let paintCG = paint.cgImageForRendering { ctx.draw(paintCG, in: rect) }
-        }
+        } ?? mask
     }
 
     private static func gaussianBlur(_ image: PlatformImage, radius: CGFloat) -> PlatformImage {
@@ -105,7 +109,7 @@ public enum MaskPainter {
         let blurred = ci.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: ci.extent)
-        return PlatformRender.image(from: blurred, size: image.size, cropTo: ci.extent) ?? image
+        return PlatformRender.image(from: blurred, size: image.bitmapPixelSize, cropTo: ci.extent) ?? image
     }
 
     /// Flood-fill from a point on `layerImage`, hiding the connected region of
@@ -127,8 +131,9 @@ public enum MaskPainter {
             bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
+        // A plain draw leaves memory row 0 as the image's top row, matching the
+        // top-left `normalizedPoint` and `makeImage()`. Flipping the context here
+        // mirrored the seed point and wrote the whole mask back upside down.
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         let sx = min(max(Int(normalizedPoint.x * CGFloat(width)), 0), width - 1)
@@ -166,8 +171,6 @@ public enum MaskPainter {
            let mctx = CGContext(data: &maskData, width: width, height: height, bitsPerComponent: 8,
                                 bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-            mctx.translateBy(x: 0, y: CGFloat(height))
-            mctx.scaleBy(x: 1, y: -1)
             mctx.draw(maskCG, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
         for p in 0..<(width * height) where region[p] {
