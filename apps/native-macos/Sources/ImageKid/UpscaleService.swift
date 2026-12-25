@@ -2,6 +2,7 @@ import AppKit
 import CoreImage
 import Foundation
 import ImageIO
+import ImageKidCore
 import ImageKidInference
 import UniformTypeIdentifiers
 
@@ -139,7 +140,7 @@ enum ImageUpscaleService {
     }
 
     static func imageWithExactPixelSize(_ image: NSImage, size: CGSize) -> NSImage {
-        if image.pixelSize == size {
+        if image.bitmapPixelSize == size {
             return image
         }
         return resize(image, to: size)
@@ -465,11 +466,3 @@ private enum UpscaleError: LocalizedError {
     }
 }
 
-private extension NSImage {
-    var pixelSize: CGSize {
-        if let representation = representations.first {
-            return CGSize(width: representation.pixelsWide, height: representation.pixelsHigh)
-        }
-        return size
-    }
-}

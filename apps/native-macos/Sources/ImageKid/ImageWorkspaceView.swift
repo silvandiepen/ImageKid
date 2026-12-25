@@ -693,7 +693,7 @@ struct ImageWorkspaceView: View {
            let layer = session.maskEditLayer, let mask = layer.mask,
            let displayedFrame = displayedAnnotationFrame(layer.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
-            let scale = rect.width / max(mask.size.width, 1)
+            let scale = rect.width / max(mask.bitmapPixelSize.width, 1)
             let w = max(session.maskBrushSize * scale, 4)
             let h = max(w * session.maskBrushRoundness, 4)
             // Blue = reveal, red = hide, so the two modes are easy to tell apart.
@@ -745,10 +745,11 @@ struct ImageWorkspaceView: View {
     private func annotationView(_ annotation: Annotation, in imageRect: CGRect) -> some View {
         if annotation.isVisible, let displayedFrame = displayedAnnotationFrame(annotation.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
+            let scale = sourcePixelScale(in: imageRect)
 
             if editingTextID != annotation.id {
-                let m = drawableMargin(annotation)
-                annotationContent(annotation)
+                let m = drawableMargin(annotation, scale: scale)
+                annotationContent(annotation, scale: scale)
                     .frame(width: rect.width + 2 * m, height: rect.height + 2 * m)
                     .position(x: rect.midX, y: rect.midY)
                     .blendMode(annotation.blendMode.swiftUI)
@@ -756,7 +757,7 @@ struct ImageWorkspaceView: View {
             }
 
             if session.selectedAnnotationID == annotation.id {
-                selectionOverlay(for: rect, annotation: annotation)
+                selectionOverlay(for: rect, annotation: annotation, scale: scale)
             }
         }
     }
@@ -768,7 +769,7 @@ struct ImageWorkspaceView: View {
            let displayedFrame = displayedAnnotationFrame(annotation.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
             TextEditor(text: inlineTextBinding(id))
-                .font(annotationFont(annotation))
+                .font(Font(AnnotationTextRenderer.font(for: annotation, scale: sourcePixelScale(in: imageRect))))
                 .foregroundStyle(Color(nsColor: annotation.strokeColor))
                 .multilineTextAlignment(textAlignment(annotation.textAlignment))
                 .scrollContentBackground(.hidden)
@@ -822,38 +823,55 @@ struct ImageWorkspaceView: View {
         )
     }
 
+    /// Screen points per source pixel for the displayed image. Stroke widths,
+    /// radii, dashes and font sizes are source pixels; drawing them at this scale
+    /// keeps the canvas identical to the exported file at every zoom.
+    private func sourcePixelScale(in imageRect: CGRect) -> CGFloat {
+        imageRect.width / max(session.pixelSize.width * session.cropRect.width, 1)
+    }
+
     @ViewBuilder
-    private func annotationContent(_ annotation: Annotation) -> some View {
+    private func annotationContent(_ annotation: Annotation, scale: CGFloat) -> some View {
         switch annotation.kind {
         case .text(let value):
-            Text(value)
-                .font(annotationFont(annotation))
-                .foregroundStyle(Color(nsColor: annotation.strokeColor))
-                .multilineTextAlignment(textAlignment(annotation.textAlignment))
-                .lineSpacing(max(0, annotation.fontSize * session.zoom * 0.72 * (annotation.lineHeight - 1)))
-                .frame(
-                    maxWidth: .infinity,
-                    maxHeight: .infinity,
-                    alignment: annotation.textAlignment.swiftUIAlignment
-                )
+            // The exporter's AppKit layout, drawn into the canvas — not SwiftUI
+            // `Text`, whose line height can't match the export.
+            Canvas { context, size in
+                context.withCGContext { cgContext in
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: cgContext, flipped: true)
+                    AnnotationTextRenderer.draw(
+                        value,
+                        annotation: annotation,
+                        in: CGRect(origin: .zero, size: size),
+                        scale: scale
+                    )
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(Text(value))
 
         case .rectangle, .ellipse, .line, .arrow, .freehand:
             // The Canvas is enlarged by a margin on all sides so a wide, outset,
             // or round-capped stroke isn't clipped at the shape's frame edge.
-            let margin = drawableMargin(annotation)
+            let margin = drawableMargin(annotation, scale: scale)
             Canvas { context, size in
                 context.translateBy(x: margin, y: margin)
                 let inner = CGSize(width: max(0, size.width - 2 * margin),
                                    height: max(0, size.height - 2 * margin))
-                drawAnnotation(annotation, context: &context, size: inner)
+                drawAnnotation(annotation, context: &context, size: inner, scale: scale)
             }
         }
     }
 
     /// Extra room around a shape's canvas so its stroke (up to ~1× line width
-    /// beyond the edge with outset alignment + round caps) is never clipped.
-    private func drawableMargin(_ annotation: Annotation) -> CGFloat {
-        annotation.isText ? 0 : annotation.lineWidth * 1.5 + 2
+    /// beyond the edge with outset alignment + round caps, or an arrow head) is
+    /// never clipped.
+    private func drawableMargin(_ annotation: Annotation, scale: CGFloat) -> CGFloat {
+        guard !annotation.isText else { return 0 }
+        let lineWidth = annotation.lineWidth * scale
+        return max(lineWidth * 1.5, ArrowGeometry.headLength(lineWidth: lineWidth, scale: scale)) + 2
     }
 
     @ViewBuilder
@@ -861,8 +879,9 @@ struct ImageWorkspaceView: View {
         if let draftAnnotation,
            let displayedFrame = displayedAnnotationFrame(draftAnnotation.frame) {
             let rect = GeometryMapper.viewRect(from: displayedFrame, in: imageRect)
-            let m = drawableMargin(draftAnnotation)
-            annotationContent(draftAnnotation)
+            let scale = sourcePixelScale(in: imageRect)
+            let m = drawableMargin(draftAnnotation, scale: scale)
+            annotationContent(draftAnnotation, scale: scale)
                 .frame(width: rect.width + 2 * m, height: rect.height + 2 * m)
                 .position(x: rect.midX, y: rect.midY)
                 .opacity(0.82)
@@ -873,7 +892,7 @@ struct ImageWorkspaceView: View {
             .stroke(
                 Color(nsColor: session.drawingStrokeColor).opacity(session.drawingOpacity),
                 style: StrokeStyle(
-                    lineWidth: session.drawingLineWidth,
+                    lineWidth: session.drawingLineWidth * sourcePixelScale(in: imageRect),
                     lineCap: .round,
                     lineJoin: .round
                 )
@@ -882,7 +901,7 @@ struct ImageWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func selectionOverlay(for rect: CGRect, annotation: Annotation? = nil) -> some View {
+    private func selectionOverlay(for rect: CGRect, annotation: Annotation? = nil, scale: CGFloat = 1) -> some View {
         Rectangle()
             .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
             .frame(width: rect.width, height: rect.height)
@@ -898,7 +917,7 @@ struct ImageWorkspaceView: View {
 
         // Corner-radius handle for rectangles: a small dot inset from the corner.
         if let annotation, annotation.isRectangle {
-            let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius)
+            let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius * scale)
             Circle()
                 .fill(Color.white)
                 .frame(width: 11, height: 11)
@@ -1181,10 +1200,12 @@ struct ImageWorkspaceView: View {
             }
 
         case .cornerRadius(let id, let rect):
-            // Drag diagonally inward from the top-left corner to grow the radius.
+            // Drag diagonally inward from the top-left corner to grow the radius
+            // (measured on screen, stored in source pixels).
             let maxD = min(rect.width, rect.height) / 2
             let newRadius = min(max(min(value.location.x - rect.minX, value.location.y - rect.minY), 0), maxD)
-            session.updateAnnotation(id: id) { $0.cornerRadius = newRadius; $0.cornerRadii = nil }
+            let radius = newRadius / max(sourcePixelScale(in: imageRect), 0.0001)
+            session.updateAnnotation(id: id) { $0.cornerRadius = radius; $0.cornerRadii = nil }
 
         case .moveLayer(let id, let start):
             let delta = sourceTranslation(value.translation, imageRect: imageRect)
@@ -1469,6 +1490,7 @@ struct ImageWorkspaceView: View {
                 cropRect: session.cropRect
             ),
             strokeColor: library.foreground,
+            fontSize: session.defaultTextFontSize,
             z: session.nextStackZ
         )
         session.annotations.append(annotation)
@@ -1633,16 +1655,11 @@ struct ImageWorkspaceView: View {
               annotation.isRectangle,
               let displayed = displayedAnnotationFrame(annotation.frame) else { return nil }
         let rect = GeometryMapper.viewRect(from: displayed, in: imageRect)
-        let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius)
+        let dot = cornerRadiusHandlePoint(rect: rect, radius: annotation.cornerRadius * sourcePixelScale(in: imageRect))
         if hypot(dot.x - point.x, dot.y - point.y) <= 11 {
             return .cornerRadius(id: id, rect: rect)
         }
         return nil
-    }
-
-    private func layerMoveMode(at point: CGPoint, imageRect: CGRect) -> DragMode? {
-        guard let layer = hitLayer(at: point, imageRect: imageRect) else { return nil }
-        return layerMoveModeFor(layer)
     }
 
     /// Start moving a specific image layer; Option-drag duplicates it.
@@ -1900,22 +1917,6 @@ struct ImageWorkspaceView: View {
         ]
     }
 
-    private func annotationFont(_ annotation: Annotation) -> Font {
-        let displayedSize = max(8, annotation.fontSize * session.zoom * 0.72)
-        if annotation.fontFamily.isEmpty {
-            return .system(size: displayedSize, weight: annotation.fontWeight.swiftUIWeight)
-        }
-        if let weightedFont = NSFontManager.shared.font(
-            withFamily: annotation.fontFamily,
-            traits: [],
-            weight: annotation.fontWeight.fontManagerWeight,
-            size: displayedSize
-        ) {
-            return Font(weightedFont)
-        }
-        return .custom(annotation.fontFamily, size: displayedSize).weight(annotation.fontWeight.swiftUIWeight)
-    }
-
     private func textAlignment(_ alignment: AnnotationTextAlignment) -> TextAlignment {
         switch alignment {
         case .leading: .leading
@@ -1933,18 +1934,19 @@ struct ImageWorkspaceView: View {
     private func drawAnnotation(
         _ annotation: Annotation,
         context: inout GraphicsContext,
-        size: CGSize
+        size: CGSize,
+        scale: CGFloat
     ) {
         let stroke = GraphicsContext.Shading.color(Color(nsColor: annotation.strokeColor))
-        let dash = annotation.effectiveDash(lineWidth: annotation.lineWidth)
+        let lw = annotation.lineWidth * scale
+        let dash = annotation.effectiveDash(lineWidth: lw, scale: scale)
         let style = StrokeStyle(
-            lineWidth: annotation.lineWidth,
+            lineWidth: lw,
             lineCap: .round,
             lineJoin: .round,
             dash: dash,
-            dashPhase: annotation.dashOffset
+            dashPhase: annotation.dashOffset * scale
         )
-        let lw = annotation.lineWidth
         let baseRect = CGRect(origin: .zero, size: size)
         let strokeRect = baseRect.insetBy(
             dx: -annotation.strokeAlignment.edgeShift * lw,
@@ -1955,7 +1957,7 @@ struct ImageWorkspaceView: View {
         case .rectangle:
             let fillPath: Path
             let strokePath: Path
-            if let radii = annotation.cornerRadii, radii.count == 4 {
+            if let radii = annotation.cornerRadii?.map({ $0 * scale }), radii.count == 4 {
                 let shift = annotation.strokeAlignment.edgeShift * lw
                 fillPath = Path(GeometryMapper.roundedRectPath(
                     baseRect, topLeft: radii[0], topRight: radii[1], bottomRight: radii[2], bottomLeft: radii[3]
@@ -1966,7 +1968,7 @@ struct ImageWorkspaceView: View {
                     bottomRight: max(0, radii[2] + shift), bottomLeft: max(0, radii[3] + shift)
                 ))
             } else {
-                let radius = annotation.cornerRadius
+                let radius = annotation.cornerRadius * scale
                 fillPath = roundedRectPath(baseRect, radius: radius)
                 strokePath = roundedRectPath(strokeRect, radius: max(0, radius + annotation.strokeAlignment.edgeShift * lw))
             }
@@ -1997,7 +1999,8 @@ struct ImageWorkspaceView: View {
                 to: localPoint(end, size: size),
                 context: &context,
                 stroke: stroke,
-                style: style
+                style: style,
+                scale: scale
             )
 
         case .freehand(let points):
@@ -2032,7 +2035,8 @@ struct ImageWorkspaceView: View {
         to end: CGPoint,
         context: inout GraphicsContext,
         stroke: GraphicsContext.Shading,
-        style: StrokeStyle
+        style: StrokeStyle,
+        scale: CGFloat
     ) {
         var shaft = Path()
         shaft.move(to: start)
@@ -2040,8 +2044,8 @@ struct ImageWorkspaceView: View {
         context.stroke(shaft, with: stroke, style: style)
 
         let angle = atan2(end.y - start.y, end.x - start.x)
-        let headLength = max(10, style.lineWidth * 4)
-        let spread: CGFloat = .pi / 7
+        let headLength = ArrowGeometry.headLength(lineWidth: style.lineWidth, scale: scale)
+        let spread = ArrowGeometry.spread
         let left = CGPoint(
             x: end.x - cos(angle - spread) * headLength,
             y: end.y - sin(angle - spread) * headLength

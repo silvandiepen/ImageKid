@@ -549,6 +549,12 @@ final class ImageSession: ObservableObject {
         )
     }
 
+    /// Starting font size for new text, in source pixels: a fixed size would be
+    /// unreadable on a 6000 px photo and oversized on a small icon.
+    var defaultTextFontSize: CGFloat {
+        max(12, (croppedPixelSize.height * 0.045).rounded())
+    }
+
     var resizePreviewSize: CGSize {
         draftOutputSize ?? outputSize ?? croppedPixelSize
     }
@@ -946,8 +952,9 @@ final class ImageSession: ObservableObject {
 
     /// Add a full-white mask (everything shown) to a layer that has none.
     func addLayerMask(id: UUID) {
-        guard let index = imageLayers.firstIndex(where: { $0.id == id }), imageLayers[index].mask == nil else { return }
-        imageLayers[index].mask = MaskPainter.fullMask(size: imageLayers[index].image.size)
+        guard let index = imageLayers.firstIndex(where: { $0.id == id }), imageLayers[index].mask == nil,
+              let mask = MaskPainter.fullMask(size: imageLayers[index].image.bitmapPixelSize) else { return }
+        imageLayers[index].mask = mask
         imageLayers[index].isMaskEnabled = true
         record("Add mask", systemImage: "theatermask.and.paintbrush")
     }
@@ -955,14 +962,11 @@ final class ImageSession: ObservableObject {
     /// Invert a layer's mask (swap shown/hidden). Creates a white mask first if none,
     /// so the layer becomes fully hidden.
     func invertLayerMask(id: UUID) {
-        guard let index = imageLayers.firstIndex(where: { $0.id == id }) else { return }
-        if imageLayers[index].mask == nil {
-            imageLayers[index].mask = MaskPainter.fullMask(size: imageLayers[index].image.size)
-        }
-        if let mask = imageLayers[index].mask {
-            imageLayers[index].mask = MaskPainter.invert(mask)
-            imageLayers[index].isMaskEnabled = true
-        }
+        guard let index = imageLayers.firstIndex(where: { $0.id == id }),
+              let mask = imageLayers[index].mask
+                ?? MaskPainter.fullMask(size: imageLayers[index].image.bitmapPixelSize) else { return }
+        imageLayers[index].mask = MaskPainter.invert(mask)
+        imageLayers[index].isMaskEnabled = true
         record("Invert mask", systemImage: "circle.righthalf.filled")
     }
 
@@ -980,7 +984,8 @@ final class ImageSession: ObservableObject {
     func beginMaskEdit(layerID: UUID) {
         guard let index = imageLayers.firstIndex(where: { $0.id == layerID }) else { return }
         if imageLayers[index].mask == nil {
-            imageLayers[index].mask = MaskPainter.fullMask(size: imageLayers[index].image.size)
+            guard let mask = MaskPainter.fullMask(size: imageLayers[index].image.bitmapPixelSize) else { return }
+            imageLayers[index].mask = mask
         }
         imageLayers[index].isMaskEnabled = true
         selectedLayerID = layerID

@@ -1,4 +1,5 @@
 import AppKit
+import ImageKidCore
 
 /// Where the existing content sits when the canvas grows or shrinks.
 enum CanvasAnchor: String, CaseIterable, Identifiable {
@@ -42,26 +43,21 @@ enum CanvasAnchor: String, CaseIterable, Identifiable {
 /// filled) margin, or cropping — without scaling the content, anchored by a grid.
 enum CanvasResizer {
     static func place(_ image: NSImage, onCanvas size: CGSize, anchor: CanvasAnchor, fill: NSColor?) -> NSImage? {
-        guard size.width >= 1, size.height >= 1 else { return nil }
-        let content = image.size
-        let out = NSImage(size: size)
-        out.lockFocus()
-        defer { out.unlockFocus() }
-        NSGraphicsContext.current?.imageInterpolation = .high
-
-        if let fill {
-            fill.setFill()
-            NSBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
-        }
-
+        guard size.width >= 1, size.height >= 1,
+              let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        // Pixels, not points: a 144-DPI image's `size` is half its pixel size.
+        let content = CGSize(width: source.width, height: source.height)
         let (fx, fy) = anchor.unit
-        let x = (size.width - content.width) * fx
-        // AppKit is bottom-left origin; map the top-based anchor to a y-up origin.
-        let y = (size.height - content.height) * (1 - fy)
-        image.draw(
-            in: CGRect(x: x, y: y, width: content.width, height: content.height),
-            from: .zero, operation: .sourceOver, fraction: 1
-        )
-        return out
+        let x = ((size.width - content.width) * fx).rounded()
+        // The bitmap is bottom-left origin; map the top-based anchor to a y-up origin.
+        let y = ((size.height - content.height) * (1 - fy)).rounded()
+
+        return PlatformRender.image(size: size, colorSpace: PlatformRender.renderColorSpace(for: source)) { ctx in
+            if let fill {
+                ctx.setFillColor(fill.cgColor)
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
+            ctx.draw(source, in: CGRect(x: x, y: y, width: content.width, height: content.height))
+        }
     }
 }

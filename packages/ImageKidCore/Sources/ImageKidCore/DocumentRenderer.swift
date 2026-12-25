@@ -53,7 +53,7 @@ public enum DocumentRenderer {
         sourceSize: CGSize,
         layers: [ImageLayer],
         annotations: [Annotation]
-    ) -> PlatformImage {
+    ) -> PlatformImage? {
         PlatformRender.image(size: targetSize) { ctx in
             let full = CGRect(origin: .zero, size: targetSize)
             ctx.interpolationQuality = .high

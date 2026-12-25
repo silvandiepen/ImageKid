@@ -811,8 +811,8 @@ final class AppModel: ObservableObject {
                     operationProgress?.detail = "Putting the picture back together"
                     image = ImageUpscaleService.imageWithExactPixelSize(image, size: normalizedTargetSize)
                     if hasAnnotations {
-                        image = ImageRenderer.drawAnnotationsOnImage(
-                            image,
+                        image = try ImageRenderer.drawUpperStack(
+                            on: image,
                             session: session,
                             targetSize: normalizedTargetSize
                         )
@@ -870,13 +870,10 @@ final class AppModel: ObservableObject {
         }
         guard degrees != 0 || flipHorizontal || flipVertical else { return }
 
-        guard let rendered = ImageRenderer.render(session) else {
+        guard let flattened = ImageRenderer.render(session) else {
             errorMessage = "Couldn't render the image to rotate."
             return
         }
-        // render() bakes at the screen backing scale; normalize to the true pixel
-        // size so rotating doesn't silently inflate the image (e.g. 2× on Retina).
-        let flattened = ImageUpscaleService.imageWithExactPixelSize(rendered, size: session.effectivePixelSize)
         guard let rotated = ImageRotator.rotate(
             flattened,
             degrees: degrees,
@@ -904,11 +901,10 @@ final class AppModel: ObservableObject {
             errorMessage = "Open an image first."
             return
         }
-        guard let rendered = ImageRenderer.render(session) else {
+        guard let flattened = ImageRenderer.render(session) else {
             errorMessage = "Couldn't render the image."
             return
         }
-        let flattened = ImageUpscaleService.imageWithExactPixelSize(rendered, size: session.effectivePixelSize)
         let newSize = CGSize(width: max(1, width), height: max(1, height))
         guard let resized = CanvasResizer.place(flattened, onCanvas: newSize, anchor: anchor, fill: fill) else {
             errorMessage = "Canvas resize failed."
@@ -996,11 +992,14 @@ final class AppModel: ObservableObject {
                 )
                 let finalImage: NSImage
                 if let selectionRect {
-                    finalImage = Self.composite(
+                    guard let composited = ImageSelectionRenderer.composite(
                         editedImage,
                         into: payload.sourceImage,
                         normalizedRect: selectionRect
-                    ) ?? editedImage
+                    ) else {
+                        throw ImageRenderError.renderFailed
+                    }
+                    finalImage = composited
                 } else {
                     finalImage = editedImage
                 }
@@ -1094,7 +1093,7 @@ final class AppModel: ObservableObject {
 
                 image = ImageUpscaleService.imageWithExactPixelSize(image, size: targetSize)
                 if hasAnnotations {
-                    image = ImageRenderer.drawAnnotationsOnImage(image, session: session, targetSize: targetSize)
+                    image = try ImageRenderer.drawUpperStack(on: image, session: session, targetSize: targetSize)
                 }
 
                 let enhancedSession = ImageSession(sourceURL: sourceURL, sourceImage: image)
@@ -1109,41 +1108,6 @@ final class AppModel: ObservableObject {
             isApplyingEnhance = false
             operationProgress = nil
         }
-    }
-
-    private static func composite(_ editedImage: NSImage, into baseImage: NSImage, normalizedRect: CGRect) -> NSImage? {
-        guard let baseCGImage = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return nil
-        }
-
-        let baseSize = CGSize(width: baseCGImage.width, height: baseCGImage.height)
-        let rect = GeometryMapper.clampedNormalizedRect(normalizedRect)
-        let targetRect = CGRect(
-            x: rect.minX * baseSize.width,
-            y: rect.minY * baseSize.height,
-            width: rect.width * baseSize.width,
-            height: rect.height * baseSize.height
-        ).integral
-
-        let result = NSImage(size: baseSize)
-        result.lockFocus()
-        defer { result.unlockFocus() }
-
-        NSGraphicsContext.current?.imageInterpolation = .high
-        baseImage.draw(
-            in: CGRect(origin: .zero, size: baseSize),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1
-        )
-        editedImage.draw(
-            in: targetRect,
-            from: CGRect(origin: .zero, size: editedImage.size),
-            operation: .sourceOver,
-            fraction: 1
-        )
-
-        return result
     }
 
     func exportImage(options: ImageExportOptions) {

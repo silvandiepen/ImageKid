@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ImageIO
+import ImageKidCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -253,7 +254,7 @@ enum QuickActionRunner {
             return NSImage(cgImage: output, size: CGSize(width: output.width, height: output.height))
 
         case .upscale(let scale):
-            let pixelSize = pixelSize(of: image)
+            let pixelSize = image.bitmapPixelSize
             let targetSize = CGSize(
                 width: max(1, (pixelSize.width * scale).rounded()),
                 height: max(1, (pixelSize.height * scale).rounded())
@@ -265,10 +266,10 @@ enum QuickActionRunner {
                contentMode == .textAndUI || ImageUpscaleService.isBestQualityRuntimeAvailable {
                 return try ImageUpscaleService.upscale(image, to: targetSize, contentMode: contentMode)
             }
-            return resize(image, to: targetSize)
+            return try resize(image, to: targetSize)
 
         case .canvas(let width, let height):
-            return drawCanvas(image, size: CGSize(width: width, height: height))
+            return try drawCanvas(image, size: CGSize(width: width, height: height))
         }
     }
 
@@ -288,23 +289,24 @@ enum QuickActionRunner {
         return image
     }
 
-    private static func resize(_ image: NSImage, to targetSize: CGSize) -> NSImage {
-        let result = NSImage(size: targetSize)
-        result.lockFocus()
-        defer { result.unlockFocus() }
-        NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(
-            in: CGRect(origin: .zero, size: targetSize),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1
-        )
+    private static func resize(_ image: NSImage, to targetSize: CGSize) throws -> NSImage {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let result = PlatformRender.image(
+                size: targetSize,
+                colorSpace: PlatformRender.renderColorSpace(for: source),
+                { ctx in ctx.draw(source, in: CGRect(origin: .zero, size: targetSize)) }
+              ) else {
+            throw ImageRenderError.renderFailed
+        }
         return result
     }
 
-    private static func drawCanvas(_ image: NSImage, size: CGSize) -> NSImage {
-        let result = NSImage(size: size)
-        let imageSize = pixelSize(of: image)
+    /// Fit the image, centred, onto a transparent canvas of `size` pixels.
+    private static func drawCanvas(_ image: NSImage, size: CGSize) throws -> NSImage {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            throw ImageRenderError.renderFailed
+        }
+        let imageSize = CGSize(width: source.width, height: source.height)
         let scale = min(size.width / max(imageSize.width, 1), size.height / max(imageSize.height, 1))
         let fittedSize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
         let rect = CGRect(
@@ -313,21 +315,14 @@ enum QuickActionRunner {
             width: fittedSize.width,
             height: fittedSize.height
         )
-
-        result.lockFocus()
-        defer { result.unlockFocus() }
-        NSColor.clear.setFill()
-        NSBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
-        return result
-    }
-
-    private static func pixelSize(of image: NSImage) -> CGSize {
-        if let representation = image.representations.first {
-            return CGSize(width: representation.pixelsWide, height: representation.pixelsHigh)
+        guard let result = PlatformRender.image(
+            size: size,
+            colorSpace: PlatformRender.renderColorSpace(for: source),
+            { ctx in ctx.draw(source, in: rect) }
+        ) else {
+            throw ImageRenderError.renderFailed
         }
-        return image.size
+        return result
     }
 
     private static func write(_ image: NSImage, to url: URL, format: ImageExportFormat) throws {

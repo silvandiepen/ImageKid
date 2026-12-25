@@ -314,7 +314,7 @@ enum ImageRenderer {
 
     static func render(_ session: ImageSession, options: ImageExportOptions = ImageExportOptions()) -> NSImage? {
         let targetSize = finalSize(for: session, options: options)
-        return render(session, targetSize: targetSize, options: options, includesAnnotations: true)
+        return render(session, targetSize: targetSize, options: options, portion: .all)
     }
 
     static func renderedImage(
@@ -340,14 +340,14 @@ enum ImageRenderer {
             session,
             targetSize: renderSize,
             options: options,
-            includesAnnotations: !shouldUseBestQuality
+            portion: shouldUseBestQuality ? .belowAnnotations : .all
         ) else {
             throw ImageRenderError.renderFailed
         }
 
         if shouldUseBestQuality {
             image = try ImageUpscaleService.upscale(image, to: targetSize, contentMode: upscaleContentMode)
-            return drawAnnotations(on: image, session: session, targetSize: targetSize)
+            return try drawUpperStack(on: image, session: session, targetSize: targetSize)
         }
 
         if upscaleEngine == .bestQuality
@@ -381,31 +381,46 @@ enum ImageRenderer {
             session,
             targetSize: renderSize,
             options: options,
-            includesAnnotations: !shouldUseBestQuality
+            portion: shouldUseBestQuality ? .belowAnnotations : .all
         ) else {
             throw ImageRenderError.renderFailed
         }
         return image
     }
 
-    /// Renders the current image at its natural (cropped) pixel size without
-    /// annotations — the clean base an Enhance engine upscales, before annotations
-    /// are redrawn at the enlarged size.
+    /// Renders the current image at its natural (cropped) pixel size, up to the
+    /// lowest annotation — the clean base an Enhance engine upscales, before the
+    /// rest of the stack is redrawn at the enlarged size.
     static func renderEnhanceBase(for session: ImageSession, backgroundColor: NSColor = .white) throws -> NSImage {
         let options = ImageExportOptions(format: .png, backgroundColor: backgroundColor)
         guard let image = render(
             session,
             targetSize: session.croppedPixelSize,
             options: options,
-            includesAnnotations: false
+            portion: .belowAnnotations
         ) else {
             throw ImageRenderError.renderFailed
         }
         return image
     }
 
-    static func drawAnnotationsOnImage(_ image: NSImage, session: ImageSession, targetSize: CGSize) -> NSImage {
-        drawAnnotations(on: image, session: session, targetSize: targetSize)
+    /// Draw the part of the stack an upscale base leaves out (the lowest
+    /// annotation and everything above it, in z order) over an enlarged base.
+    static func drawUpperStack(on image: NSImage, session: ImageSession, targetSize: CGSize) throws -> NSImage {
+        guard let base = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            throw ImageRenderError.renderFailed
+        }
+        guard let result = PlatformRender.image(
+            size: targetSize,
+            colorSpace: PlatformRender.renderColorSpace(for: base),
+            { ctx in
+                ctx.draw(base, in: CGRect(origin: .zero, size: targetSize))
+                drawStack(session: session, targetSize: targetSize, portion: .fromLowestAnnotation)
+            }
+        ) else {
+            throw ImageRenderError.renderFailed
+        }
+        return result
     }
 
     static func write(_ session: ImageSession, to url: URL, options: ImageExportOptions) throws {
@@ -414,7 +429,7 @@ enum ImageRenderer {
             session,
             targetSize: targetSize,
             options: options,
-            includesAnnotations: true
+            portion: .all
         ) else {
             throw ImageRenderError.renderFailed
         }
@@ -426,11 +441,11 @@ enum ImageRenderer {
 
         guard
             let bitmapType = options.format.bitmapType,
-            let tiff = image.tiffRepresentation,
-            let bitmap = NSBitmapImageRep(data: tiff)
+            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         else {
             throw ImageRenderError.renderFailed
         }
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
 
         var properties: [NSBitmapImageRep.PropertyKey: Any] = [:]
         if options.format.supportsQuality {
@@ -453,11 +468,21 @@ enum ImageRenderer {
         )
     }
 
+    /// Which part of the shared layer stack a render draws. An upscale engine
+    /// enlarges everything below the lowest annotation; the rest is then drawn
+    /// crisply at the target size, still in z order, so an annotation never jumps
+    /// above a layer that covered it.
+    enum StackPortion {
+        case all
+        case belowAnnotations
+        case fromLowestAnnotation
+    }
+
     private static func render(
         _ session: ImageSession,
         targetSize: CGSize,
         options: ImageExportOptions,
-        includesAnnotations: Bool
+        portion: StackPortion
     ) -> NSImage? {
         guard let source = session.workingSourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
@@ -471,44 +496,41 @@ enum ImageRenderer {
         ).integral
 
         guard let cropped = source.cropping(to: pixelCrop) else { return nil }
-        let result = NSImage(size: targetSize)
+        let canvas = CGRect(origin: .zero, size: targetSize)
 
-        result.lockFocus()
-        defer { result.unlockFocus() }
-
-        if !options.format.supportsAlpha {
-            options.backgroundColor.setFill()
-            NSBezierPath(rect: CGRect(origin: .zero, size: targetSize)).fill()
+        // An exact-pixel bitmap: `lockFocus` would render at the screen's
+        // backing scale and export 2× on a Retina display.
+        return PlatformRender.image(size: targetSize, colorSpace: PlatformRender.renderColorSpace(for: source)) { ctx in
+            if !options.format.supportsAlpha {
+                ctx.setFillColor(options.backgroundColor.cgColor)
+                ctx.fill(canvas)
+            }
+            if !session.baseUnlocked && portion != .fromLowestAnnotation {
+                ctx.draw(cropped, in: canvas)
+            }
+            // Interleave image layers and annotations by their shared z-order so a
+            // layer moved above an annotation exports above it (matching the canvas).
+            drawStack(session: session, targetSize: targetSize, portion: portion)
         }
-
-        NSGraphicsContext.current?.imageInterpolation = .high
-        if !session.baseUnlocked {
-            NSImage(cgImage: cropped, size: targetSize).draw(
-                in: CGRect(origin: .zero, size: targetSize),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1
-            )
-        }
-
-        // Interleave image layers and annotations by their shared z-order so a
-        // layer moved above an annotation exports above it (matching the canvas).
-        drawStack(session: session, targetSize: targetSize, includesAnnotations: includesAnnotations)
-
-        return result
     }
 
-    private static func drawStack(session: ImageSession, targetSize: CGSize, includesAnnotations: Bool) {
+    private static func drawStack(session: ImageSession, targetSize: CGSize, portion: StackPortion) {
         let crop = session.cropRect
+        let lowestAnnotationZ = session.annotations.filter(\.isVisible).map(\.z).min() ?? .infinity
+        func included(_ z: Double) -> Bool {
+            switch portion {
+            case .all: return true
+            case .belowAnnotations: return z < lowestAnnotationZ
+            case .fromLowestAnnotation: return z >= lowestAnnotationZ
+            }
+        }
         enum StackItem { case layer(ImageLayer); case annotation(Annotation) }
         var items: [(z: Double, item: StackItem)] = []
-        for layer in session.imageLayers where session.isLayerEffectivelyVisible(layer) {
+        for layer in session.imageLayers where session.isLayerEffectivelyVisible(layer) && included(layer.z) {
             items.append((layer.z, .layer(layer)))
         }
-        if includesAnnotations {
-            for annotation in session.annotations where annotation.isVisible {
-                items.append((annotation.z, .annotation(annotation)))
-            }
+        for annotation in session.annotations where annotation.isVisible && included(annotation.z) {
+            items.append((annotation.z, .annotation(annotation)))
         }
         items.sort { $0.z < $1.z }
         for entry in items {
@@ -522,39 +544,33 @@ enum ImageRenderer {
     }
 
     private static func drawLayer(_ layer: ImageLayer, crop: CGRect, targetSize: CGSize) {
-        do {
-            let relativeFrame = CGRect(
-                x: (layer.frame.minX - crop.minX) / crop.width,
-                y: (layer.frame.minY - crop.minY) / crop.height,
-                width: layer.frame.width / crop.width,
-                height: layer.frame.height / crop.height
-            )
-            guard relativeFrame.maxX > 0, relativeFrame.maxY > 0,
-                  relativeFrame.minX < 1, relativeFrame.minY < 1 else { return }
-            // Normalised frame uses a top-left origin; AppKit draws bottom-up.
-            let rect = CGRect(
-                x: relativeFrame.minX * targetSize.width,
-                y: (1 - relativeFrame.maxY) * targetSize.height,
-                width: relativeFrame.width * targetSize.width,
-                height: relativeFrame.height * targetSize.height
-            )
-            if layer.rotation != 0 || layer.flipH || layer.flipV {
-                NSGraphicsContext.current?.saveGraphicsState()
-                let transform = NSAffineTransform()
-                transform.translateX(by: rect.midX, yBy: rect.midY)
-                if layer.rotation != 0 {
-                    transform.rotate(byDegrees: -layer.rotation) // AppKit is CCW-positive; match SwiftUI CW.
-                }
-                transform.scaleX(by: layer.flipH ? -1 : 1, yBy: layer.flipV ? -1 : 1)
-                transform.concat()
-                layer.renderedImage.draw(
-                    in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height),
-                    from: .zero, operation: .sourceOver, fraction: layer.opacity
-                )
-                NSGraphicsContext.current?.restoreGraphicsState()
-            } else {
-                layer.renderedImage.draw(in: rect, from: .zero, operation: .sourceOver, fraction: layer.opacity)
-            }
+        let relativeFrame = CGRect(
+            x: (layer.frame.minX - crop.minX) / crop.width,
+            y: (layer.frame.minY - crop.minY) / crop.height,
+            width: layer.frame.width / crop.width,
+            height: layer.frame.height / crop.height
+        )
+        guard relativeFrame.maxX > 0, relativeFrame.maxY > 0,
+              relativeFrame.minX < 1, relativeFrame.minY < 1,
+              let ctx = NSGraphicsContext.current?.cgContext,
+              let image = layer.renderedImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        // Normalised frame uses a top-left origin; the bitmap is y-up.
+        let rect = CGRect(
+            x: relativeFrame.minX * targetSize.width,
+            y: (1 - relativeFrame.maxY) * targetSize.height,
+            width: relativeFrame.width * targetSize.width,
+            height: relativeFrame.height * targetSize.height
+        )
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setAlpha(CGFloat(layer.opacity))
+        if layer.rotation != 0 || layer.flipH || layer.flipV {
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.rotate(by: CGFloat(-layer.rotation) * .pi / 180)   // y-up is CCW-positive; match the canvas's CW.
+            ctx.scaleBy(x: layer.flipH ? -1 : 1, y: layer.flipV ? -1 : 1)
+            ctx.draw(image, in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
+        } else {
+            ctx.draw(image, in: rect)
         }
     }
 
@@ -582,20 +598,6 @@ enum ImageRenderer {
         }
     }
 
-    private static func drawAnnotations(on image: NSImage, session: ImageSession, targetSize: CGSize) -> NSImage {
-        let result = image.copy() as? NSImage ?? image
-        result.lockFocus()
-        defer { result.unlockFocus() }
-        drawAnnotations(session: session, targetSize: targetSize)
-        return result
-    }
-
-    private static func drawAnnotations(session: ImageSession, targetSize: CGSize) {
-        for annotation in session.annotations where annotation.isVisible {
-            draw(annotation, cropRect: session.cropRect, sourceSize: session.pixelSize, targetSize: targetSize)
-        }
-    }
-
     private static func draw(
         _ annotation: Annotation,
         cropRect: CGRect,
@@ -620,7 +622,9 @@ enum ImageRenderer {
             height: relativeFrame.height * targetSize.height
         )
 
-        let lineScale = max(1, targetSize.width / max(sourceSize.width * cropRect.width, 1))
+        // Stroke widths, radii, dashes and font sizes are source pixels; scale them
+        // exactly as the canvas preview does, so a downscaled export stays in proportion.
+        let lineScale = targetSize.width / max(sourceSize.width * cropRect.width, 1)
         let lineWidth = annotation.lineWidth * lineScale
 
         NSGraphicsContext.saveGraphicsState()
@@ -700,32 +704,7 @@ enum ImageRenderer {
             stroke(path, annotation: annotation, lineWidth: lineWidth, scale: lineScale)
 
         case .text(let value):
-            let scale = targetSize.width / max(sourceSize.width * cropRect.width, 1)
-            let size = max(8, annotation.fontSize * scale)
-            let font: NSFont
-            if annotation.fontFamily.isEmpty {
-                font = NSFont.systemFont(ofSize: size, weight: annotation.fontWeight.appKitWeight)
-            } else {
-                let weightedFont = NSFontManager.shared.font(
-                    withFamily: annotation.fontFamily,
-                    traits: [],
-                    weight: annotation.fontWeight.fontManagerWeight,
-                    size: size
-                )
-                let baseFont = NSFont(name: annotation.fontFamily, size: size)
-                    ?? NSFont.systemFont(ofSize: size, weight: annotation.fontWeight.appKitWeight)
-                font = weightedFont ?? baseFont
-            }
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = annotation.textAlignment.paragraphAlignment
-            paragraph.minimumLineHeight = size * annotation.lineHeight
-            paragraph.maximumLineHeight = size * annotation.lineHeight
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: annotation.strokeColor,
-                .paragraphStyle: paragraph
-            ]
-            value.draw(in: rect, withAttributes: attributes)
+            AnnotationTextRenderer.draw(value, annotation: annotation, in: rect, scale: lineScale)
         }
     }
 
@@ -759,7 +738,8 @@ enum ImageRenderer {
     }
 
     private static func applyDash(_ path: NSBezierPath, annotation: Annotation, lineWidth: CGFloat, scale: CGFloat) {
-        let pattern = annotation.effectiveDash(lineWidth: annotation.lineWidth, scale: scale)
+        // Preset patterns derive from the drawn (scaled) width, like custom dashes.
+        let pattern = annotation.effectiveDash(lineWidth: lineWidth, scale: scale)
         guard !pattern.isEmpty else { return }
         if annotation.dashLength <= 0 && annotation.strokeStyle == .dotted { path.lineCapStyle = .round }
         path.setLineDash(pattern, count: pattern.count, phase: annotation.dashOffset * scale)
@@ -779,8 +759,8 @@ enum ImageRenderer {
         stroke(path, annotation: annotation, lineWidth: lineWidth, scale: scale)
 
         let angle = atan2(end.y - start.y, end.x - start.x)
-        let headLength = max(10, lineWidth * 4)
-        let spread: CGFloat = .pi / 7
+        let headLength = ArrowGeometry.headLength(lineWidth: lineWidth, scale: scale)
+        let spread = ArrowGeometry.spread
         let left = CGPoint(
             x: end.x - cos(angle - spread) * headLength,
             y: end.y - sin(angle - spread) * headLength
@@ -796,6 +776,17 @@ enum ImageRenderer {
         head.lineCapStyle = .round
         head.lineJoinStyle = .round
         stroke(head, color: color, lineWidth: lineWidth)
+    }
+}
+
+/// Arrow head proportions shared by the canvas and the exporter.
+enum ArrowGeometry {
+    static let spread: CGFloat = .pi / 7
+
+    /// Head length for a drawn `lineWidth` (already scaled) at `scale` drawing
+    /// units per source pixel: 4× the stroke, never shorter than 10 source pixels.
+    static func headLength(lineWidth: CGFloat, scale: CGFloat) -> CGFloat {
+        max(10 * scale, lineWidth * 4)
     }
 }
 
