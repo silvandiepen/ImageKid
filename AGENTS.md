@@ -1,6 +1,6 @@
 # ImageKid agent guide
 
-ImageKid is a monorepo containing a native macOS media utility and its static product website. Read this file before changing code.
+ImageKid is a monorepo containing the ImageKid layered image editor (macOS and iOS, D-017), its companion apps (Upscale, Cutout, Slicer, Sculptor), the Fekthor and Inka editors, shared packages, and the static product website. Read this file before changing code.
 
 ## Sources of truth
 
@@ -11,7 +11,7 @@ Use these documents in order when claims differ:
 3. `docs/release-boundary.md` for distribution status.
 4. `docs/decisions.md`, `docs/architecture.md`, and `docs/roadmap.md` for context and sequencing.
 
-Never present planned work as implemented. Video currently supports basic local playback only. There is no packaged, signed, notarised, or App Store release.
+Never present planned work as implemented. Video currently supports basic local playback only. Nothing is released: Upscale, Cutout, and Slicer have signed App Store builds awaiting submission, and nothing is notarised for direct download (see `docs/release-boundary.md`).
 
 ## Boundaries
 

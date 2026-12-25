@@ -1,8 +1,14 @@
 # iOS feasibility: upscaling and background removal
 
+> **Status (2026-09-24): done.** The recommendation below was carried out: both
+> platforms run Real-ESRGAN, AuraSR, BiRefNet and U²-Net as Core ML models
+> through `packages/ImageKidInference`, downloaded as data and verified against
+> pinned checksums (D-018). The ncnn-Vulkan and rembg runtimes described below
+> no longer exist; the analysis is kept as the record of why.
+
 This document records whether an iOS build of ImageKid can offer the same
 upscaling and background-removal capabilities as the macOS app, and what it
-would take. It reflects the shipping macOS implementation, not planned work.
+would take. It reflects the macOS implementation at the time it was written.
 
 ## How the macOS app works today
 

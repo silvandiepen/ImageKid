@@ -1,6 +1,6 @@
 # ImageKid
 
-ImageKid is a native macOS utility for opening, viewing, inspecting, resizing, cropping, annotating, and exporting local images. It also provides basic local video playback. The repository includes the static product website at [imagekid.hakobs.com](https://imagekid.hakobs.com).
+ImageKid is a native layered image editor for macOS (with an iPhone and iPad version): open, inspect, crop, resize, annotate, cut out, enlarge, and combine images in layers with masks and blend modes, then export at exactly the document's pixel size. It also plays basic local video. The repository includes the static product website at [imagekid.hakobs.com](https://imagekid.hakobs.com).
 
 The app works offline by design: no account, analytics, ads, remote activation, or implicit cloud processing. Two optional features use the network, and only when you start them: downloading the Best Quality Core ML models (checked against pinned SHA-256 checksums before they install) and Magic, which sends an image to OpenAI with your own API key.
 
@@ -87,7 +87,7 @@ The repository is a development foundation. A successful Swift package build is 
 
 ## Documentation
 
-Start with the [documentation index](docs/README.md), [product definition](docs/product.md), [implementation status](docs/implementation.md), [requirements](docs/requirements.md), [architecture](docs/architecture.md), and [companion app strategy](docs/companion-apps.md). Focused-product documentation includes the [focused app family](docs/focused-apps.md), [ImageKid Convert](docs/imagekid-convert.md), [Fekthor focused apps](docs/fekthor/FOCUSED-APPS.md), and the implemented [ImageKid Slicer](docs/slicer.md). [ImageKid Sculptor](docs/sculptor.md), the local single-image-to-3D workflow, is planned and not implemented.
+Start with the [documentation index](docs/README.md), [product definition](docs/product.md), [implementation status](docs/implementation.md), [requirements](docs/requirements.md), [architecture](docs/architecture.md), and [companion app strategy](docs/companion-apps.md). Focused-product documentation includes the [focused app family](docs/focused-apps.md), [ImageKid Convert](docs/imagekid-convert.md), [Fekthor focused apps](docs/fekthor/FOCUSED-APPS.md), and the implemented [ImageKid Slicer](docs/slicer.md). [ImageKid Sculptor](docs/sculptor.md), the local image-to-3D companion, works end to end and is packaged, but is not signed, notarised, or released.
 
 ## Licence
 

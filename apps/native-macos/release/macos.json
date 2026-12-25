@@ -6,7 +6,7 @@
   "project": "apps/native-macos/ImageKid.xcodeproj",
   "iosDir": "apps/native-macos",
   "productName": "ImageKid",
-  "bundleId": "app.imagekid.mac",
+  "bundleId": "com.hakobs.imagekid",
   "releaseVersion": "0.1.0",
   "validation": {
     "command": "npm run native:build && npm run native:test"

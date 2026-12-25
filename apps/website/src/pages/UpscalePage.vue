@@ -26,10 +26,10 @@ const data: ProductPageData = {
   features: [
     { title: "Drag in a batch", icon: "ui/box-in", description: "Drop the files in. The queue shows a thumbnail, a status and a progress bar for each one." },
     { title: "Pick a scale", icon: "arrows/arrow-headed-out-center", description: "2×, 4× or 8×. Set it once; it applies to everything in the queue." },
-    { title: "Two levels of good", icon: "ui/chart-bars-squared", description: "Standard is instant and always there. Best Quality downloads a model that squeezes out more detail — still on your Mac." },
+    { title: "Two levels of good", icon: "ui/chart-bars-squared", description: "Standard is instant and always there. Best Quality uses a Core ML model that squeezes out more detail — still on your Mac." },
     { title: "Your originals survive", icon: "ui/folder-check", description: "Results go to a sibling folder with collision-safe names. Nothing is overwritten unless you ask for it." },
     { title: "One at a time, on purpose", icon: "ui/list-numbered", description: "Serial processing keeps memory and heat sane on a laptop. Cancel whenever; finished files stay finished." },
-    { title: "Downloads models once", icon: "arrows/arrow-download", description: "The big models live in a shared cache, so ImageKid and Upscale never fetch the same one twice." }
+    { title: "Shares ImageKid's models", icon: "arrows/arrow-download", description: "The big models live in a shared cache: one ImageKid has downloaded works here too, or import one from a file. Upscale itself never goes online." }
   ],
   sections: [
     {
@@ -44,7 +44,7 @@ const data: ProductPageData = {
       tone: 2
     }
   ],
-  closingTitle: "One of four.",
+  closingTitle: "One of five.",
   closingCopy: "Want the full editor, or the one that removes backgrounds instead? Same engine underneath."
 };
 </script>
